@@ -3,7 +3,9 @@
 # Aufruf: ./aktualisieren.sh "Was geändert wurde"
 set -euo pipefail
 cd "$(dirname "$0")"
-URL="https://korchester.github.io/stillen"
+# Zwei Adressen bekommen dieselben Dateien: GitHub Pages (die App auf dem iPhone) und Vercel (zweite Adresse).
+# Hochgeladen wird nur zu GitHub; Vercel holt sich jede neue Fassung von dort selbst.
+URLS=("https://korchester.github.io/stillen" "https://stillen-mu.vercel.app")
 
 echo "1/5 Rechen-Tests und Offline-Helfer"
 TZ=Europe/Berlin node werkzeuge/test-logik.mjs
@@ -23,17 +25,24 @@ fi
 echo "4/5 Hochladen"
 git push -q origin main
 
-echo "5/5 Warten, bis GitHub Fassung $VERSION ausliefert ..."
-for _ in $(seq 1 60); do
-  LIVE=$(curl -fsS "$URL/sw.js?t=$(date +%s)" 2>/dev/null | sed -n "s/^var VERSION = '\(.*\)';/\1/p" || true)
-  if [ "$LIVE" = "$VERSION" ]; then
+echo "5/5 Warten, bis beide Adressen Fassung $VERSION ausliefern ..."
+for URL in "${URLS[@]}"; do
+  FERTIG=0
+  for _ in $(seq 1 60); do
+    LIVE=$(curl -fsS "$URL/sw.js?t=$(date +%s)" 2>/dev/null | sed -n "s/^var VERSION = '\(.*\)';/\1/p" || true)
     # Jede ausgelieferte Datei muss genau zu den Prüfsummen passen, sonst übernimmt das iPhone die Fassung nicht.
-    if node werkzeuge/lieferung-pruefen.mjs "$URL" docs; then
-      echo "Online und vollständig: Fassung $VERSION"
-      exit 0
+    if [ "$LIVE" = "$VERSION" ] && node werkzeuge/lieferung-pruefen.mjs "$URL" docs >/dev/null 2>&1; then
+      FERTIG=1
+      break
     fi
+    sleep 10
+  done
+  if [ "$FERTIG" != 1 ]; then
+    echo "Achtung: Nach 10 Minuten liefert $URL die Fassung $VERSION noch nicht vollständig aus." >&2
+    exit 1
   fi
-  sleep 10
+  echo "Online und vollständig: $URL"
+  # Zum Schluss wie am Handy: laden, etwas speichern, ohne Netz neu starten.
+  node werkzeuge/online-pruefen.mjs "$URL/" docs
 done
-echo "Achtung: Nach 10 Minuten ist Fassung $VERSION noch nicht vollständig online." >&2
-exit 1
+echo "Fertig: Fassung $VERSION ist auf beiden Adressen online."

@@ -1,0 +1,4 @@
+# Vercel bekommt nur die App selbst (docs/) und seine Einstellung. Alles andere bleibt hier.
+/*
+!/docs
+!/vercel.json

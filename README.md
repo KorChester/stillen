@@ -2,7 +2,11 @@
 
 Einfache iPhone-App zum Notieren: Stillzeiten (Start und Ende, Seite, Abstände) und Windeln (nass, Stuhl, beides).
 
-Adresse: https://korchester.github.io/stillen/
+Adresse: https://korchester.github.io/stillen/ (diese nutzt die App auf dem iPhone)
+
+Zweite Adresse über Vercel: https://stillen-mu.vercel.app/ (gleiche App, gleiche Fassung)
+
+Wichtig: Jede Adresse hat ihren eigenen Speicher. Einträge der einen Adresse sind auf der anderen nicht zu sehen. Wer umziehen möchte: „Sicherung erstellen“ und auf der anderen Adresse „Sicherung einlesen“.
 
 ## Auf das iPhone holen
 
@@ -37,8 +41,10 @@ Nur auf dem iPhone, im Speicher der Web-App. Nichts geht an einen Server.
   - `test-e2e.mjs` – spielt die App in einem unsichtbaren Chrome durch (echte Tipps, verstellbare Uhr, Update, Offline)
   - `version.mjs` – stempelt die Fassung in alle Dateien und die Prüfsummen in `sw.js`
   - `lieferung-pruefen.mjs` – prüft, ob online genau diese Dateien ausgeliefert werden
+  - `online-pruefen.mjs` – probiert eine Adresse im echten Browser aus: laden, speichern, ohne Netz neu starten
   - `server.mjs` – kleiner Testserver, `symbole.mjs` – zeichnet die App-Symbole
-- `aktualisieren.sh` – alles in einem: testen, stempeln, hochladen, online nachprüfen
+- `aktualisieren.sh` – alles in einem: testen, stempeln, zu GitHub hochladen, beide Adressen online nachprüfen
+- `vercel.json`, `.vercelignore` – Vercel zeigt nur den Ordner `docs/` und holt sich jede neue Fassung selbst von GitHub
 
 ## Ändern
 
@@ -50,7 +56,7 @@ Wichtig: Nach jeder Änderung muss `version.mjs` laufen (macht das Skript). Die 
 
 Eine neue Fassung lädt das iPhone im Hintergrund, prüft sie vollständig und zeigt sie beim nächsten Öffnen. Die Einträge bleiben dabei erhalten.
 
-Die Adresse der App und der Speichername (`stillen.daten.v1`) dürfen sich nie ändern, sonst wäre der Speicher leer.
+Die Adresse der App und der Speichername (`stillen.daten.v1`) dürfen sich nie ändern, sonst wäre der Speicher leer. Deshalb bleibt die GitHub-Adresse bestehen, auch wenn es die App zusätzlich bei Vercel gibt.
 
 ## Selbst testen
 
