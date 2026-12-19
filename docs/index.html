@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="de" data-fassung="1.1.0-6508c105">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -35,6 +35,7 @@
     Tipp: Stillen als App auf den Home-Bildschirm legen
   </button>
   <div class="error-bar" id="error-bar" role="alert" hidden></div>
+  <p class="error-bar load-note" id="load-note">Die App lädt gerade nicht. Bitte das Internet prüfen und <a href="./">noch einmal öffnen</a>. Die Einträge bleiben erhalten.</p>
 
   <section class="hero card" id="hero">
     <div id="idle">
@@ -56,6 +57,11 @@
     </div>
   </section>
 
+  <section class="mini card" id="diaper-card" hidden>
+    <span class="mini-label">Letzte Windel</span>
+    <span class="mini-value" id="diaper-last"></span>
+  </section>
+
   <section class="history" aria-labelledby="history-title">
     <div class="history-head">
       <h2 id="history-title">Verlauf</h2>
@@ -73,12 +79,15 @@
   </section>
 </div>
 
-<nav class="bar">
-  <button type="button" class="main-btn" id="btn-main">
-    <span class="ic" id="ic-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path class="fill" d="M8 5.2v13.6L19 12z"/></svg></span>
-    <span class="ic" id="ic-stop" aria-hidden="true" hidden><svg viewBox="0 0 24 24" width="22" height="22"><rect class="fill" x="6" y="6" width="12" height="12" rx="2.5"/></svg></span>
-    <span id="btn-main-label">Stillen starten</span>
-  </button>
+<nav class="bar" aria-label="Eintragen">
+  <div class="bar-inner">
+    <button type="button" class="main-btn" id="btn-main">
+      <span class="ic" id="ic-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path class="fill" d="M8 5.2v13.6L19 12z"/></svg></span>
+      <span class="ic" id="ic-stop" aria-hidden="true" hidden><svg viewBox="0 0 24 24" width="22" height="22"><rect class="fill" x="6" y="6" width="12" height="12" rx="2.5"/></svg></span>
+      <span id="btn-main-label">Stillen starten</span>
+    </button>
+    <button type="button" class="side-btn" id="btn-diaper">Wickeln</button>
+  </div>
 </nav>
 
 <div class="toast" id="toast" role="status" hidden>
@@ -115,7 +124,7 @@
       <label for="edit-date">Datum</label>
       <input type="date" id="edit-date">
     </div>
-    <div class="field-row">
+    <div class="field-row" id="edit-times">
       <div class="field">
         <label for="edit-start">Beginn</label>
         <input type="time" id="edit-start">
@@ -126,8 +135,8 @@
       </div>
     </div>
     <div class="field" id="edit-side-row">
-      <span class="label">Seite (wenn du magst)</span>
-      <div class="chips">
+      <span class="label" id="edit-side-label">Seite (wenn du magst)</span>
+      <div class="chips" role="group" aria-labelledby="edit-side-label">
         <button type="button" class="chip" id="edit-side-L" aria-pressed="false">Links</button>
         <button type="button" class="chip" id="edit-side-R" aria-pressed="false">Rechts</button>
       </div>
@@ -135,6 +144,36 @@
     <p class="preview" id="edit-preview" aria-live="polite"></p>
     <button type="submit" class="primary" id="edit-save">Speichern</button>
     <button type="button" class="link danger center" id="edit-delete" hidden>Eintrag löschen</button>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="dlg-diaper" aria-labelledby="diaper-title">
+  <form class="sheet-inner" id="diaper-form" novalidate>
+    <div class="sheet-head">
+      <h2 id="diaper-title" tabindex="-1" autofocus>Wickeln</h2>
+      <button type="button" class="link" id="diaper-cancel">Abbrechen</button>
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="diaper-date">Datum</label>
+        <input type="date" id="diaper-date">
+      </div>
+      <div class="field">
+        <label for="diaper-time">Uhrzeit</label>
+        <input type="time" id="diaper-time">
+      </div>
+    </div>
+    <div class="field">
+      <span class="label" id="diaper-question">Was war in der Windel?</span>
+      <div class="kinds" role="group" aria-labelledby="diaper-question">
+        <button type="button" class="kind" id="kind-N" aria-pressed="false">Nass</button>
+        <button type="button" class="kind" id="kind-S" aria-pressed="false">Stuhl</button>
+        <button type="button" class="kind" id="kind-NS" aria-pressed="false">Beides</button>
+      </div>
+    </div>
+    <p class="preview" id="diaper-note" aria-live="polite"></p>
+    <button type="submit" class="primary" id="diaper-save" hidden>Speichern</button>
+    <button type="button" class="link danger center" id="diaper-delete" hidden>Eintrag löschen</button>
   </form>
 </dialog>
 
@@ -149,21 +188,21 @@
       <label for="set-target" class="set-label">Nächstes Stillen anzeigen</label>
       <select id="set-target">
         <option value="0">Aus</option>
-        <option value="90">1½ Std nach dem letzten Beginn</option>
-        <option value="120">2 Std nach dem letzten Beginn</option>
-        <option value="150">2½ Std nach dem letzten Beginn</option>
-        <option value="180">3 Std nach dem letzten Beginn</option>
-        <option value="210">3½ Std nach dem letzten Beginn</option>
-        <option value="240">4 Std nach dem letzten Beginn</option>
+        <option value="90">1½ Std nach Beginn</option>
+        <option value="120">2 Std nach Beginn</option>
+        <option value="150">2½ Std nach Beginn</option>
+        <option value="180">3 Std nach Beginn</option>
+        <option value="210">3½ Std nach Beginn</option>
+        <option value="240">4 Std nach Beginn</option>
       </select>
-      <p class="set-note">Zeigt oben, wann das nächste Stillen etwa dran ist.</p>
+      <p class="set-note">Zeigt oben, wann das nächste Stillen etwa dran ist – gerechnet ab dem Beginn des letzten Stillens.</p>
     </section>
 
     <section class="set-block">
       <h3 class="set-label">Sicherung</h3>
       <p class="set-note">Die Einträge liegen nur auf diesem Gerät. Eine Sicherung legt eine Kopie ab, zum Beispiel in „Dateien“. Beim Einlesen geht nichts verloren: Es kommen nur fehlende Einträge dazu.</p>
       <button type="button" class="secondary" id="btn-export">Sicherung erstellen</button>
-      <label class="secondary as-button" for="file-import" id="btn-import">Sicherung einlesen</label>
+      <label class="secondary as-button" for="file-import" id="btn-import" tabindex="0" role="button">Sicherung einlesen</label>
       <input type="file" id="file-import" class="visually-hidden" accept=".json,application/json">
       <p class="set-status" id="import-status" aria-live="polite"></p>
       <p class="set-note" id="info-backup"></p>

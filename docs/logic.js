@@ -3,7 +3,12 @@
 (function (root) {
   'use strict';
 
-  var SCHEMA = 1;
+  var BUILD = '1.1.0-6508c105';   // setzt werkzeuge/version.mjs
+
+  // Stand 2: zusätzlich Windeln („diapers“). Eine ältere App-Fassung schreibt dann nicht mehr
+  // (Schutz „too-new“), damit sie die Windeln nicht versehentlich wegwirft.
+  var SCHEMA = 2;
+  // Der Name bleibt für immer gleich – unter einem neuen Namen wäre der Speicher leer.
   var KEY = 'stillen.daten.v1';
   var KEY_PREV = KEY + '.vorher';
   var KEY_RESCUE = KEY + '.defekt';
@@ -11,6 +16,8 @@
   var HOUR = 60 * MIN;
   var LONG = 2 * HOUR;          // ab hier fragt die App nach, ob das Stoppen vergessen wurde
   var MAX_MANUAL = 5 * HOUR;    // länger lässt sich ein Eintrag von Hand nicht speichern
+  var NEAR = 3 * HOUR;          // so weit darf eine kleine Korrektur vom bisherigen Zeitpunkt abweichen
+  var AHEAD = 6 * HOUR;         // liegt eine Uhrzeit heute nur so weit voraus, ist sie eher ein Versehen als „gestern“
   var T_MIN = Date.UTC(2000, 0, 1);
   var T_MAX = Date.UTC(2100, 0, 1);
   var TARGETS = [0, 90, 120, 150, 180, 210, 240];
@@ -41,6 +48,9 @@
 
   function cleanSide(s) { return s === 'L' || s === 'R' || s === 'LR' ? s : ''; }
 
+  // Windel: N = nass, S = Stuhl, NS = beides
+  function cleanKind(k) { return k === 'N' || k === 'S' || k === 'NS' ? k : ''; }
+
   function makeId() {
     var r;
     try {
@@ -53,37 +63,56 @@
     return Date.now().toString(36) + '-' + r;
   }
 
+  function cleanId(id) { return typeof id === 'string' && ID_RE.test(id) ? id : makeId(); }
+
   function cleanEntry(x) {
     if (!isObj(x)) return null;
     var s = toTime(x.start), e = toTime(x.end);
     if (s === null || e === null || e < s) return null;
-    var id = typeof x.id === 'string' && ID_RE.test(x.id) ? x.id : makeId();
-    return { id: id, start: s, end: e, side: cleanSide(x.side) };
+    return { id: cleanId(x.id), start: s, end: e, side: cleanSide(x.side) };
+  }
+
+  function cleanDiaper(x) {
+    if (!isObj(x)) return null;
+    var t = toTime(x.time), k = cleanKind(x.kind);
+    if (t === null || !k) return null;
+    return { id: cleanId(x.id), time: t, kind: k };
   }
 
   function emptyDb() {
-    return { v: SCHEMA, entries: [], running: null, settings: { target: 0 }, lastBackup: 0 };
+    return { v: SCHEMA, entries: [], diapers: [], running: null, settings: { target: 0 }, lastBackup: 0 };
   }
+
+  function byId(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; }
 
   // Neueste zuerst
   function sortEntries(list) {
-    list.sort(function (a, b) {
-      return (b.start - a.start) || (b.end - a.end) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    });
+    list.sort(function (a, b) { return (b.start - a.start) || (b.end - a.end) || byId(a, b); });
     return list;
   }
 
+  function sortDiapers(list) {
+    list.sort(function (a, b) { return (b.time - a.time) || byId(a, b); });
+    return list;
+  }
+
+  function cleanList(raw, clean) {
+    var out = [], seen = Object.create(null);
+    if (!Array.isArray(raw)) return out;
+    for (var i = 0; i < raw.length; i++) {
+      var c = clean(raw[i]);
+      if (c && !seen[c.id]) { seen[c.id] = true; out.push(c); }
+    }
+    return out;
+  }
+
   // Macht aus beliebigen gespeicherten Daten einen gültigen Stand, ohne je abzustürzen.
+  // Stand 1 (ohne Windeln) wird dabei einfach zu Stand 2 mit leerer Windel-Liste.
   function normalizeDb(raw) {
     var db = emptyDb();
     if (!isObj(raw)) return db;
-    var list = Array.isArray(raw.entries) ? raw.entries : [];
-    var seen = Object.create(null);
-    for (var i = 0; i < list.length; i++) {
-      var c = cleanEntry(list[i]);
-      if (c && !seen[c.id]) { seen[c.id] = true; db.entries.push(c); }
-    }
-    sortEntries(db.entries);
+    db.entries = sortEntries(cleanList(raw.entries, cleanEntry));
+    db.diapers = sortDiapers(cleanList(raw.diapers, cleanDiaper));
     if (isObj(raw.running)) {
       var rs = toTime(raw.running.start);
       if (rs !== null) db.running = { start: rs, side: cleanSide(raw.running.side) };
@@ -124,12 +153,13 @@
   }
 
   // Schreibt den Stand. Vorher wandert der alte Stand in eine Kopie.
-  // Schutz: Verschwinden auf einmal mehr als ein Eintrag, wird nichts geschrieben.
+  // Schutz: Verschwinden auf einmal mehr als ein Eintrag oder mehr als eine Windel, wird nichts geschrieben.
   function save(storage, db, opts) {
     opts = opts || {};
     var json = JSON.stringify({
       v: SCHEMA,
       entries: db.entries,
+      diapers: db.diapers,
       running: db.running,
       settings: db.settings,
       lastBackup: db.lastBackup
@@ -138,7 +168,12 @@
     var currentObj = parseDbJson(current);
     if (currentObj) {
       if (Number(currentObj.v) > SCHEMA) throw fail('too-new');
-      if (!opts.allowShrink && db.entries.length < normalizeDb(currentObj).entries.length - 1) throw fail('shrink');
+      if (!opts.allowShrink) {
+        var before = normalizeDb(currentObj);
+        if (db.entries.length < before.entries.length - 1 || db.diapers.length < before.diapers.length - 1) {
+          throw fail('shrink');
+        }
+      }
     }
     if (current === json) return false;
     if (currentObj) {
@@ -160,13 +195,13 @@
 
   /* ---------- Änderungen am Stand ---------- */
 
-  function findIndex(db, id) {
-    for (var i = 0; i < db.entries.length; i++) if (db.entries[i].id === id) return i;
+  function indexOfId(list, id) {
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return i;
     return -1;
   }
 
   function getEntry(db, id) {
-    var i = findIndex(db, id);
+    var i = indexOfId(db.entries, id);
     return i < 0 ? null : db.entries[i];
   }
 
@@ -216,14 +251,14 @@
   function addEntry(db, x) {
     var e = cleanEntry(x);
     if (!e) return null;
-    if (findIndex(db, e.id) >= 0) e.id = makeId();
+    if (indexOfId(db.entries, e.id) >= 0) e.id = makeId();
     db.entries.push(e);
     sortEntries(db.entries);
     return e;
   }
 
   function updateEntry(db, id, x) {
-    var i = findIndex(db, id);
+    var i = indexOfId(db.entries, id);
     if (i < 0) return null;
     var e = cleanEntry({ id: id, start: x.start, end: x.end, side: x.side });
     if (!e) return null;
@@ -235,25 +270,85 @@
   }
 
   function deleteEntry(db, id) {
-    var i = findIndex(db, id);
+    var i = indexOfId(db.entries, id);
     if (i < 0) return null;
     return db.entries.splice(i, 1)[0];
   }
 
-  // Sicherung einlesen: nur fehlende Einträge kommen dazu, nichts wird überschrieben.
-  function mergeEntries(db, list) {
-    var ids = Object.create(null), times = Object.create(null), added = 0;
-    db.entries.forEach(function (e) { ids[e.id] = 1; times[e.start + ':' + e.end] = 1; });
-    for (var i = 0; i < list.length; i++) {
-      var e = cleanEntry(list[i]);
-      if (!e || ids[e.id] || times[e.start + ':' + e.end]) continue;
-      db.entries.push(e);
-      ids[e.id] = 1;
-      times[e.start + ':' + e.end] = 1;
+  /* Windeln */
+
+  function getDiaper(db, id) {
+    var i = indexOfId(db.diapers, id);
+    return i < 0 ? null : db.diapers[i];
+  }
+
+  function addDiaper(db, x) {
+    var d = cleanDiaper(x);
+    if (!d) return null;
+    if (indexOfId(db.diapers, d.id) >= 0) d.id = makeId();
+    db.diapers.push(d);
+    sortDiapers(db.diapers);
+    return d;
+  }
+
+  function updateDiaper(db, id, x) {
+    var i = indexOfId(db.diapers, id);
+    if (i < 0) return null;
+    var d = cleanDiaper({ id: id, time: x.time, kind: x.kind });
+    if (!d) return null;
+    var old = db.diapers[i];
+    if (old.time === d.time && old.kind === d.kind) return null;
+    db.diapers[i] = d;
+    sortDiapers(db.diapers);
+    return d;
+  }
+
+  function deleteDiaper(db, id) {
+    var i = indexOfId(db.diapers, id);
+    if (i < 0) return null;
+    return db.diapers.splice(i, 1)[0];
+  }
+
+  // Sicherung einlesen: nur Fehlendes kommt dazu, nichts wird überschrieben.
+  // Fügt aus einer Sicherung dazu, was fehlt. Zweimal dieselbe Sicherung einlesen bringt nichts doppelt:
+  // Ein Eintrag gilt als vorhanden, wenn seine Kennung schon da ist oder wenn es hier einen mit gleichem Inhalt gibt.
+  // Stehen in der Sicherung zwei Einträge mit gleichem Inhalt, gibt es danach auch hier zwei – nichts fällt zusammen.
+  function mergeInto(target, list, clean, sameKey, sort) {
+    var idKey = Object.create(null), free = Object.create(null), seen = Object.create(null);
+    var rest = [], added = 0, i, x, k;
+    target.forEach(function (t) {
+      var key = sameKey(t);
+      idKey[t.id] = key;
+      free[key] = (free[key] || 0) + 1;
+    });
+    // 1. Was die Sicherung über die Kennung hier wiederfindet, ist damit vergeben.
+    for (i = 0; i < list.length; i++) {
+      x = clean(list[i]);
+      if (!x) continue;
+      if (idKey[x.id] === undefined) { rest.push(x); continue; }
+      k = sameKey(x);
+      if (idKey[x.id] === k && !seen[x.id]) { free[k]--; seen[x.id] = 1; }
+    }
+    // 2. Der Rest: Gleicher Inhalt, der hier noch keinem Eintrag der Sicherung zugeordnet ist, gilt als vorhanden.
+    for (i = 0; i < rest.length; i++) {
+      x = rest[i];
+      if (idKey[x.id] !== undefined) continue;   // dieselbe Kennung zweimal in der Sicherung
+      k = sameKey(x);
+      if ((free[k] || 0) > 0) { free[k]--; continue; }
+      target.push(x);
+      idKey[x.id] = k;
       added++;
     }
-    if (added) sortEntries(db.entries);
+    if (added) sort(target);
     return added;
+  }
+
+  function mergeEntries(db, list) {
+    return mergeInto(db.entries, list || [], cleanEntry, function (e) { return e.start + ':' + e.end; }, sortEntries);
+  }
+
+  function mergeDiapers(db, list) {
+    return mergeInto(db.diapers, list || [], cleanDiaper, function (d) { return d.time + ':' + d.kind; }, sortDiapers);
   }
 
   function makeBackup(db, now) {
@@ -262,19 +357,25 @@
       v: SCHEMA,
       erstellt: new Date(now).toISOString(),
       anzahl: db.entries.length,
+      windeln: db.diapers.length,
       entries: db.entries,
+      diapers: db.diapers,
       settings: db.settings
     }, null, 1);
   }
 
+  // Nimmt Sicherungen aller Stände an (auch alte ohne Windeln) und zur Not den rohen Speicherstand.
   function parseBackup(text) {
     var p = tryParse(text);
     if (!p.ok || !isObj(p.value) || !Array.isArray(p.value.entries)) return { error: true };
-    if (p.value.app !== 'stillen' && Number(p.value.v) !== SCHEMA) return { error: true };
-    var list = [];
-    p.value.entries.forEach(function (x) { var e = cleanEntry(x); if (e) list.push(e); });
+    var v = Number(p.value.v);
+    if (p.value.app !== 'stillen' && !(v >= 1 && v <= SCHEMA)) return { error: true };
     var t = isObj(p.value.settings) ? Number(p.value.settings.target) : 0;
-    return { entries: list, target: TARGETS.indexOf(t) >= 0 ? t : 0 };
+    return {
+      entries: cleanList(p.value.entries, cleanEntry),
+      diapers: cleanList(p.value.diapers, cleanDiaper),
+      target: TARGETS.indexOf(t) >= 0 ? t : 0
+    };
   }
 
   /* ---------- Zeiten und Texte ---------- */
@@ -314,13 +415,23 @@
     return Math.floor(m / 60) + ':' + pad(m % 60) + ' Std';
   }
 
+  // Abstand als Stunden:Minuten; ab 100 Stunden in Tagen, damit es in die Spalte passt
   function gapText(m) {
     if (m === null || m === undefined) return '–';
     if (m < 0) m = 0;
+    if (m >= 6000) return Math.floor(m / 1440) + ' Tg';
     return Math.floor(m / 60) + ':' + pad(m % 60);
   }
 
   function sinceText(m) { return m >= 1 ? durText(m) : 'gerade eben'; }
+
+  // „vor 1 Std 20 Min“, nach einem Tag lieber Datum und Uhrzeit
+  function lastText(ts, now) {
+    var m = minutesBetween(ts, now);
+    if (m < 1) return 'gerade eben';
+    if (m < 24 * 60) return 'vor ' + durText(m);
+    return dayLabel(ts, now) + ', ' + clock(ts);
+  }
 
   function timerText(ms) {
     if (!(ms > 0)) ms = 0;
@@ -351,6 +462,17 @@
     return '';
   }
 
+  function kindText(kind) {
+    if (kind === 'N') return 'nass';
+    if (kind === 'S') return 'Stuhl';
+    if (kind === 'NS') return 'beides';
+    return '';
+  }
+
+  function diaperSummary(count, wet, stool) {
+    return count + (count === 1 ? ' Windel' : ' Windeln') + ' · ' + wet + ' nass · ' + stool + ' Stuhl';
+  }
+
   function backupText(ts, now) {
     if (!ts) return 'noch nie';
     var d = daysBetween(ts, now);
@@ -359,40 +481,196 @@
     return 'vor ' + d + ' Tagen';
   }
 
-  // Formular (Datum, Beginn, Ende) in Zeitpunkte umrechnen.
-  // Unveränderte Minuten behalten die Sekunden des Originals.
-  // Ende vor Beginn heißt: über Mitternacht.
-  function buildTimes(form, original, now) {
-    var dm = DATE_RE.exec(form.date || '');
-    if (!dm) return { error: 'Bitte ein Datum wählen.' };
-    var sm = TIME_RE.exec(form.start || '');
-    if (!sm || +sm[1] > 23 || +sm[2] > 59) return { error: 'Bitte die Uhrzeit für den Beginn wählen.' };
+  /* ---------- Formulare: aus Datum und Uhrzeit einen Zeitpunkt machen ---------- */
+
+  function parseDate(s) {
+    var dm = DATE_RE.exec(s || '');
+    if (!dm) return null;
     var y = +dm[1], mo = +dm[2] - 1, d = +dm[3];
     var check = new Date(y, mo, d);
-    if (check.getFullYear() !== y || check.getMonth() !== mo || check.getDate() !== d) return { error: 'Bitte ein Datum wählen.' };
-    var startMin = new Date(y, mo, d, +sm[1], +sm[2]).getTime();
-    if (toTime(startMin) === null) return { error: 'Bitte ein Datum wählen.' };
-    var start = startMin;
-    if (original && original.start != null && Math.floor(original.start / MIN) * MIN === startMin) start = original.start;
-    if (startMin > now) return { error: 'Der Beginn liegt in der Zukunft. Stimmt das Datum?' };
-    if (form.end === null || form.end === undefined) return { start: start, end: null, nextDay: false };
+    if (check.getFullYear() !== y || check.getMonth() !== mo || check.getDate() !== d) return null;
+    if (toTime(check.getTime()) === null) return null;
+    return { y: y, mo: mo, d: d };
+  }
 
-    var em = TIME_RE.exec(form.end || '');
-    if (!em || +em[1] > 23 || +em[2] > 59) return { error: 'Bitte die Uhrzeit für das Ende wählen.' };
-    var endMin = new Date(y, mo, d, +em[1], +em[2]).getTime();
-    var nextDay = false;
-    if (endMin < startMin) {
-      endMin = new Date(y, mo, d + 1, +em[1], +em[2]).getTime();
-      nextDay = true;
+  function parseClock(s) {
+    var tm = TIME_RE.exec(s || '');
+    if (!tm || +tm[1] > 23 || +tm[2] > 59) return null;
+    return { h: +tm[1], m: +tm[2], text: pad(+tm[1]) + ':' + tm[2] };
+  }
+
+  function dayOf(ts) {
+    var d = new Date(ts);
+    return { y: d.getFullYear(), mo: d.getMonth(), d: d.getDate() };
+  }
+
+  // Alle Zeitpunkte, an denen die Uhr an diesem Tag (plus „offset“ Tage) diese Uhrzeit zeigt.
+  // Fast immer genau einer; in der doppelten Stunde der Zeitumstellung im Herbst zwei.
+  function occurrences(day, c, offset) {
+    var t = new Date(day.y, day.mo, day.d + (offset || 0), c.h, c.m).getTime();
+    var shown = new Date(t), out = [t];
+    [t - HOUR, t + HOUR].forEach(function (x) {
+      var dx = new Date(x);
+      if (dx.getHours() === shown.getHours() && dx.getMinutes() === shown.getMinutes() && dx.getDate() === shown.getDate()) out.push(x);
+    });
+    return out.sort(function (a, b) { return a - b; });
+  }
+
+  // Der Zeitpunkt aus der Liste, der „ref“ am nächsten liegt
+  function nearest(list, ref) {
+    var best = null;
+    for (var i = 0; i < list.length; i++) {
+      if (best === null || Math.abs(list[i] - ref) < Math.abs(best - ref)) best = list[i];
     }
-    var end = endMin;
-    if (original && original.end != null && Math.floor(original.end / MIN) * MIN === endMin) end = original.end;
-    if (end < start) end = start;
-    if (endMin > now) return { error: 'Das Ende liegt in der Zukunft.' };
+    return best;
+  }
+
+  function upTo(list, limit) {
+    return list.filter(function (t) { return t <= limit; });
+  }
+
+  function around(base, c) {
+    return occurrences(base, c, -1).concat(occurrences(base, c, 0), occurrences(base, c, 1));
+  }
+
+  /* Welcher Tag ist gemeint, wenn nur eine Uhrzeit im Formular steht?
+     Grundsatz: Es gilt, was im Formular steht. Die App weicht davon nur ab, wo das Ergebnis sonst
+     offensichtlich nicht gemeint wäre – und niemals stillschweigend um einen Tag bei großen Änderungen. */
+
+  // Datum von Hand gewählt: genau dieser Tag. null, wenn das in der Zukunft läge.
+  function resolveFixed(day, c, ref, now) {
+    var list = upTo(occurrences(day, c, 0), now);
+    return list.length ? nearest(list, ref) : null;
+  }
+
+  // Neuer Zeitpunkt (Nachtragen, neue Windel, Beginn der laufenden Uhr), Datum nicht von Hand gewählt:
+  // heute, wenn die Uhrzeit heute schon war. Sonst gestern (nachts um 00:20 ist „23:50“ gestern) –
+  // außer sie läge heute nur wenige Stunden voraus: Das ist eher ein Versehen als „gestern“ (null).
+  function resolveRecent(c, now) {
+    var today = dayOf(now);
+    var list = occurrences(today, c, 0);
+    var past = upTo(list, now);
+    if (past.length) return past[past.length - 1];
+    if (list[0] - now <= AHEAD) return null;
+    var before = occurrences(today, c, -1);
+    return before[before.length - 1];
+  }
+
+  // Das Vorkommen der Uhrzeit, das höchstens NEAR von „ref“ entfernt ist – oder null
+  function nearTo(c, ref) {
+    var list = around(dayOf(ref), c).filter(function (t) { return Math.abs(t - ref) <= NEAR; });
+    return list.length ? nearest(list, ref) : null;
+  }
+
+  // Vorhandener Zeitpunkt, dessen Uhrzeit geändert wurde (Datum nicht von Hand gewählt):
+  //  1. Kleine Korrektur: das Vorkommen nahe am bisherigen Zeitpunkt – auch über Mitternacht hinweg
+  //     (Eintrag 23:55–00:15, Beginn auf 00:02: gemeint ist der nächste Tag).
+  //  2. Das Ende steht fest und der neue Beginn liegt kurz davor
+  //     (Uhr über Nacht vergessen, morgens den Beginn auf 08:40 gestellt: gemeint ist heute).
+  //  3. Sonst der Tag, der im Formular steht.
+  // null, wenn der gemeinte Zeitpunkt in der Zukunft läge (dann lieber nachfragen, als einen Tag zurückzuspringen).
+  function resolveChanged(c, original, end, now) {
+    var near = nearTo(c, original);
+    if (near !== null) return near <= now ? near : null;
+    if (end !== null && end !== undefined) {
+      var eb = dayOf(end);
+      var before = upTo(occurrences(eb, c, -1).concat(occurrences(eb, c, 0)), Math.min(end, now))
+        .filter(function (t) { return end - t <= MAX_MANUAL; });
+      if (before.length) return before[before.length - 1];
+    }
+    var same = upTo(occurrences(dayOf(original), c, 0), now);
+    return same.length ? nearest(same, original) : null;
+  }
+
+  // Formular (Datum, Beginn, Ende) in Zeitpunkte umrechnen.
+  //  - form.dateFixed: Das Datum wurde von Hand gewählt (sonst findet die App den Tag nach den Regeln oben).
+  //  - Ein Feld, dessen Text unverändert ist, behält genau seinen bisherigen Zeitpunkt (samt Sekunden).
+  //  - Das Ende ist sonst der erste Zeitpunkt ab dem Beginn, an dem die Uhr die Ende-Zeit zeigt (also auch über Mitternacht).
+  //  - form.end === null: nur der Beginn (laufende Uhr).
+  // Ergebnis: { start, end, nextDay, date } – „date“ ist der Tag des Beginns für das Datumsfeld.
+  function buildTimes(form, original, now) {
+    var day = parseDate(form.date);
+    if (!day) return { error: 'Bitte ein Datum wählen.' };
+    var sc = parseClock(form.start);
+    if (!sc) return { error: 'Bitte die Uhrzeit für den Beginn wählen.' };
+    var wantsEnd = !(form.end === null || form.end === undefined);
+    var ec = wantsEnd ? parseClock(form.end) : null;
+    var fixed = !!form.dateFixed;
+    var hasOrig = !!original && original.start != null;
+    var hasEnd = hasOrig && original.end != null;
+    var endSame = hasEnd && !!ec && ec.text === clock(original.end);
+    var startSame = hasOrig && sc.text === clock(original.start) && (!fixed || form.date === dateValue(original.start));
+    var start;
+    if (startSame) {
+      start = original.start;
+    } else {
+      if (fixed) {
+        start = resolveFixed(day, sc, hasOrig ? original.start : now, now);
+      } else if (!hasOrig || !wantsEnd) {
+        start = resolveRecent(sc, now);
+      } else {
+        // Woran hängt der Eintrag, wenn der Beginn weit wandert? Am Ende – sofern es bleibt oder nur wenig korrigiert wird.
+        var anchor = null;
+        if (endSame) anchor = original.end;
+        else if (hasEnd && ec) anchor = nearTo(ec, original.end);
+        if (anchor !== null && anchor > now) anchor = null;
+        start = resolveChanged(sc, original.start, anchor, now);
+      }
+      if (start === null) return { error: 'Der Beginn liegt in der Zukunft. Stimmt das Datum?' };
+      if (hasOrig && Math.floor(original.start / MIN) * MIN === start) start = original.start;
+    }
+    if (toTime(start) === null) return { error: 'Bitte ein Datum wählen.' };
+    var out = { start: start, end: null, nextDay: false, date: dateValue(start) };
+    if (!wantsEnd) return out;
+
+    if (!ec) return { error: 'Bitte die Uhrzeit für das Ende wählen.' };
+    var end;
+    if (endSame && (startSame || (original.end >= start && original.end - start <= MAX_MANUAL))) {
+      // Text unverändert und passt weiter zum Beginn: bleibt genau, wie es war
+      end = original.end;
+    } else {
+      var startMin = Math.floor(start / MIN) * MIN;
+      var sd = dayOf(start);
+      var list = occurrences(sd, ec, 0).concat(occurrences(sd, ec, 1)).filter(function (t) { return t >= startMin; });
+      end = list[0];
+      if (hasEnd && Math.floor(original.end / MIN) * MIN === end) end = original.end;
+      if (end < start) end = start;
+    }
+    if (Math.floor(end / MIN) * MIN > now) return { error: 'Das Ende liegt in der Zukunft.' };
     if (end - start > MAX_MANUAL) {
       return { error: 'Das wären ' + durText(minutesBetween(start, end)) + '. Bitte die Zeiten prüfen.' };
     }
-    return { start: start, end: end, nextDay: nextDay };
+    out.end = end;
+    out.nextDay = dateValue(end) !== dateValue(start);
+    return out;
+  }
+
+  // Formular (Datum, Uhrzeit) für eine Windel. „original“ ist der bisherige Zeitpunkt oder null.
+  // Regeln wie bei buildTimes. Ergebnis: { time, date }.
+  function buildMoment(form, original, now) {
+    var day = parseDate(form.date);
+    if (!day) return { error: 'Bitte ein Datum wählen.' };
+    var c = parseClock(form.time);
+    if (!c) return { error: 'Bitte die Uhrzeit wählen.' };
+    var fixed = !!form.dateFixed;
+    var has = original !== null && original !== undefined;
+    if (has && c.text === clock(original) && (!fixed || form.date === dateValue(original))) {
+      return { time: original, date: dateValue(original) };
+    }
+    var t;
+    if (fixed) t = resolveFixed(day, c, has ? original : now, now);
+    else if (!has) t = resolveRecent(c, now);
+    else t = resolveChanged(c, original, null, now);
+    if (t === null) return { error: 'Die Uhrzeit liegt in der Zukunft. Stimmt das Datum?' };
+    if (has && Math.floor(original / MIN) * MIN === t) t = original;
+    return { time: t, date: dateValue(t) };
+  }
+
+  // „heute, 14:05“ / „gestern, 23:00“ / „Mi, 16. Dez., 08:10“ – für Hinweise mitten im Satz
+  function whenText(ts, now) {
+    var label = dayLabel(ts, now);
+    if (label === 'Heute' || label === 'Gestern') label = label.toLowerCase();
+    return label + ', ' + clock(ts);
   }
 
   // Was oben in der großen Anzeige steht
@@ -408,35 +686,50 @@
     return info;
   }
 
-  // Verlauf nach Tagen; „gap“ = Abstand zum Beginn des vorherigen Stillens in Minuten
-  function groupDays(entries, now, maxDays) {
-    var groups = [], cur = null, more = false;
-    for (var i = 0; i < entries.length; i++) {
-      var e = entries[i], key = dateValue(e.start);
-      if (!cur || cur.key !== key) {
-        if (groups.length >= maxDays) { more = true; break; }
-        cur = { key: key, label: dayLabel(e.start, now), rows: [] };
-        groups.push(cur);
+  // Verlauf nach Tagen. rows = Stillzeiten mit „gap“ (Abstand zum Beginn des vorherigen Stillens, Minuten),
+  // diapers = Windeln des Tages, wet/stool = wie oft nass bzw. Stuhl.
+  function groupDays(entries, diapers, now, maxDays) {
+    var map = Object.create(null), order = [];
+    function group(ts) {
+      var key = dateValue(ts);
+      var g = map[key];
+      if (!g) {
+        g = map[key] = { key: key, sort: dayStart(ts), label: dayLabel(ts, now), rows: [], diapers: [], wet: 0, stool: 0 };
+        order.push(g);
       }
-      var older = entries[i + 1];
-      cur.rows.push({ entry: e, gap: older ? Math.max(0, minutesBetween(older.start, e.start)) : null });
+      return g;
     }
-    return { groups: groups, more: more };
+    var i;
+    for (i = 0; i < entries.length; i++) {
+      var e = entries[i], older = entries[i + 1];
+      group(e.start).rows.push({ entry: e, gap: older ? Math.max(0, minutesBetween(older.start, e.start)) : null });
+    }
+    for (i = 0; i < diapers.length; i++) {
+      var d = diapers[i], g = group(d.time);
+      g.diapers.push(d);
+      if (d.kind.indexOf('N') >= 0) g.wet++;
+      if (d.kind.indexOf('S') >= 0) g.stool++;
+    }
+    order.sort(function (a, b) { return b.sort - a.sort; });
+    return { groups: order.slice(0, maxDays), more: order.length > maxDays };
   }
 
   var api = {
-    SCHEMA: SCHEMA, KEY: KEY, KEY_PREV: KEY_PREV, KEY_RESCUE: KEY_RESCUE,
+    BUILD: BUILD, SCHEMA: SCHEMA, KEY: KEY, KEY_PREV: KEY_PREV, KEY_RESCUE: KEY_RESCUE,
     MIN: MIN, HOUR: HOUR, LONG: LONG, MAX_MANUAL: MAX_MANUAL, TARGETS: TARGETS,
-    emptyDb: emptyDb, normalizeDb: normalizeDb, cleanEntry: cleanEntry, sortEntries: sortEntries,
+    emptyDb: emptyDb, normalizeDb: normalizeDb, cleanEntry: cleanEntry, cleanDiaper: cleanDiaper,
+    sortEntries: sortEntries, sortDiapers: sortDiapers,
     load: load, save: save, makeId: makeId,
     startRunning: startRunning, stopRunning: stopRunning, discardRunning: discardRunning,
     restoreRunning: restoreRunning, toggleSide: toggleSide, toggleRunningSide: toggleRunningSide,
     addEntry: addEntry, updateEntry: updateEntry, deleteEntry: deleteEntry, getEntry: getEntry,
-    mergeEntries: mergeEntries, makeBackup: makeBackup, parseBackup: parseBackup,
+    addDiaper: addDiaper, updateDiaper: updateDiaper, deleteDiaper: deleteDiaper, getDiaper: getDiaper,
+    mergeEntries: mergeEntries, mergeDiapers: mergeDiapers, makeBackup: makeBackup, parseBackup: parseBackup,
     pad: pad, clock: clock, dateValue: dateValue, daysBetween: daysBetween, minutesBetween: minutesBetween,
-    durText: durText, durShort: durShort, gapText: gapText, sinceText: sinceText, timerText: timerText,
-    longDate: longDate, dayLabel: dayLabel, sideText: sideText, backupText: backupText,
-    buildTimes: buildTimes, heroInfo: heroInfo, groupDays: groupDays
+    durText: durText, durShort: durShort, gapText: gapText, sinceText: sinceText, lastText: lastText,
+    timerText: timerText, longDate: longDate, dayLabel: dayLabel, sideText: sideText, kindText: kindText,
+    diaperSummary: diaperSummary, backupText: backupText,
+    buildTimes: buildTimes, buildMoment: buildMoment, whenText: whenText, heroInfo: heroInfo, groupDays: groupDays
   };
 
   root.StillenLogic = api;

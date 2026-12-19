@@ -1,0 +1,2165 @@
+// Spielt die App in einem unsichtbaren Chrome wie am Handy durch: echte Tipps, verstellbare Uhr,
+// eigener kleiner Server. Braucht nur Google Chrome und Node.
+// Aufruf: node werkzeuge/test-e2e.mjs            (alles)
+//         node werkzeuge/test-e2e.mjs Wickeln    (nur Tests, deren Name das Wort enthält)
+process.env.TZ = 'Europe/Berlin';
+
+import { spawn, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { stamp } from './version.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const WEB_PORT = Number(process.env.E2E_WEB_PORT || 3922);
+const CDP_PORT = Number(process.env.E2E_CDP_PORT || 9544);
+const BASE = `http://localhost:${WEB_PORT}/stillen/`;
+const SHOTS = process.env.E2E_SHOTS || path.join(os.tmpdir(), 'stillen-e2e');
+const FILTER = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const KEY = 'stillen.daten.v1';
+const MIN = 60000, HOUR = 3600000;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ts = (s) => new Date(s).getTime();
+const near = (a, b, tol = 8000) => assert.ok(Math.abs(a - b) <= tol, `${new Date(a).toISOString()} sollte nahe ${new Date(b).toISOString()} sein`);
+
+// Uhr der Seite verstellbar machen (nur „jetzt“; feste Zeitpunkte bleiben, wie sie sind)
+const CLOCK = `(() => {
+  const R = Date, K = '__qa_offset';
+  let off = 0;
+  try { off = Number(sessionStorage.getItem(K) || 0); } catch (e) {}
+  class D extends R {
+    constructor(...a) { if (a.length) super(...a); else super(R.now() + off); }
+    static now() { return R.now() + off; }
+  }
+  window.Date = D;
+  const keep = () => { try { sessionStorage.setItem(K, String(off)); } catch (e) {} };
+  window.__qa = { set(ms) { off = ms - R.now(); keep(); }, add(ms) { off += ms; keep(); } };
+})();`;
+
+/* ---------- Chrome fernsteuern ---------- */
+
+class Tab {
+  constructor(ws) {
+    this.ws = ws;
+    this.seq = 0;
+    this.waiting = new Map();
+    this.problems = [];
+    ws.addEventListener('message', (m) => {
+      const msg = JSON.parse(m.data);
+      if (msg.id) {
+        const w = this.waiting.get(msg.id);
+        this.waiting.delete(msg.id);
+        if (!w) return;
+        if (msg.error) w.reject(new Error(msg.error.message)); else w.resolve(msg.result);
+        return;
+      }
+      if (msg.method === 'Runtime.exceptionThrown') {
+        const d = msg.params.exceptionDetails;
+        this.problems.push('Fehler: ' + ((d.exception && d.exception.description) || d.text));
+      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+        this.problems.push('console.error: ' + msg.params.args.map((a) => a.value || a.description).join(' '));
+      } else if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') {
+        this.problems.push('Log: ' + msg.params.entry.text + ' ' + (msg.params.entry.url || ''));
+      }
+    });
+  }
+
+  static async open() {
+    const r = await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?about:blank`, { method: 'PUT' });
+    const info = await r.json();
+    const ws = new WebSocket(info.webSocketDebuggerUrl);
+    await new Promise((res, rej) => {
+      ws.addEventListener('open', res, { once: true });
+      ws.addEventListener('error', () => rej(new Error('Keine Verbindung zu Chrome')), { once: true });
+    });
+    const tab = new Tab(ws);
+    tab.id = info.id;
+    await tab.send('Page.enable');
+    await tab.send('Runtime.enable');
+    await tab.send('Log.enable');
+    await tab.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Berlin' });
+    await tab.send('Emulation.setLocaleOverride', { locale: 'de-DE' }).catch(() => {});
+    await tab.viewport(375, 812);
+    await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: CLOCK });
+    return tab;
+  }
+
+  send(method, params = {}) {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      this.waiting.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  // Führt Testcode aus dieser Datei in der Seite aus (kein fremder Text).
+  async js(body) {
+    const r = await this.send('Runtime.evaluate', {
+      expression: `(async () => { ${body}\n})()`, awaitPromise: true, returnByValue: true, userGesture: true
+    });
+    if (r.exceptionDetails) {
+      throw new Error('In der Seite: ' + ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text));
+    }
+    return r.result.value;
+  }
+
+  // insets: Ränder, die ein iPhone für Aussparung, Statusleiste und Home-Balken freihält (env(safe-area-inset-…))
+  async viewport(width, height, insets = {}) {
+    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+    const full = { top: 0, left: 0, bottom: 0, right: 0, ...insets };
+    this.insets = full;
+    await this.send('Emulation.setSafeAreaInsetsOverride', { insets: full }).catch(() => { this.insets = null; });
+  }
+
+  async ready() {
+    for (let i = 0; i < 200; i++) {
+      const ok = await this.js(`return !window.__alt && document.readyState === 'complete' && !!window.__qa &&
+        !!document.getElementById('btn-main') &&
+        (document.getElementById('idle-label').textContent !== '' || !document.getElementById('running').hidden);`).catch(() => false);
+      if (ok) return;
+      await sleep(50);
+    }
+    throw new Error('Seite wurde nicht fertig');
+  }
+
+  async goto(url = BASE) {
+    await this.js('window.__alt = true;').catch(() => {});
+    await this.send('Page.navigate', { url });
+    await sleep(60);
+    await this.ready();
+  }
+
+  async reload() {
+    await this.js('window.__alt = true;');
+    await this.send('Page.reload', { ignoreCache: false });
+    await sleep(60);
+    await this.ready();
+  }
+
+  // Speicher leeren, Uhr stellen, neu laden
+  async fresh(when = '2026-12-19T14:00:00', data = null) {
+    await this.js(`localStorage.clear(); sessionStorage.removeItem('stillen.browser'); __qa.set(${typeof when === 'number' ? when : ts(when)});
+      ${data ? `localStorage.setItem(${JSON.stringify(KEY)}, ${JSON.stringify(JSON.stringify(data))});` : ''}`);
+    await this.reload();
+    this.problems.length = 0;
+  }
+
+  async clock(when) {
+    await this.js(`__qa.set(${typeof when === 'number' ? when : ts(when)}); window.dispatchEvent(new Event('focus'));`);
+  }
+
+  async advance(ms) {
+    await this.js(`__qa.add(${ms}); window.dispatchEvent(new Event('focus'));`);
+  }
+
+  async locate(sel) {
+    return this.js(`
+      const el = document.querySelector(${JSON.stringify(sel)});
+      if (!el) return { err: 'nicht gefunden' };
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) return { err: 'nicht sichtbar' };
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return { x, y, w: r.width, h: r.height, ok: !!hit && (hit === el || el.contains(hit)),
+        hit: hit ? hit.tagName + (hit.id ? '#' + hit.id : '') + '.' + String(hit.className).trim().split(/\\s+/).join('.') : 'nichts' };`);
+  }
+
+  async rawTap(x, y) {
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+  }
+
+  openDialog() {
+    return this.js(`const d = document.querySelector('dialog[open]'); return d ? d.id : '';`);
+  }
+
+  // Echter Tipp in die Mitte des Elements. Öffnet oder schließt er ein Fenster, wartet er danach, bis die
+  // Stelle des Tipps wieder frei ist (die App sperrt sie kurz gegen Doppeltipps).
+  async tap(sel) {
+    const before = await this.openDialog();
+    const p = await this.locate(sel);
+    assert.ok(!p.err, `${sel}: ${p.err}`);
+    assert.ok(p.ok, `${sel} ist verdeckt von ${p.hit}`);
+    await this.rawTap(p.x, p.y);
+    await sleep(70);
+    const after = await this.openDialog();
+    if (after !== before) await sleep(660);
+    else if (sel === '#btn-main') await sleep(860);
+    return p;
+  }
+
+  async fill(sel, value) {
+    await this.js(`const el = document.querySelector(${JSON.stringify(sel)});
+      el.value = ${JSON.stringify(value)};
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));`);
+  }
+
+  txt(sel) {
+    return this.js(`const el = document.querySelector(${JSON.stringify(sel)}); return el ? el.textContent.replace(/\\s+/g, ' ').trim() : null;`);
+  }
+
+  all(sel) {
+    return this.js(`return [...document.querySelectorAll(${JSON.stringify(sel)})].map((el) => el.textContent.replace(/\\s+/g, ' ').trim());`);
+  }
+
+  val(sel) {
+    return this.js(`return document.querySelector(${JSON.stringify(sel)}).value;`);
+  }
+
+  shown(sel) {
+    return this.js(`const el = document.querySelector(${JSON.stringify(sel)});
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';`);
+  }
+
+  pressed(sel) {
+    return this.js(`return document.querySelector(${JSON.stringify(sel)}).getAttribute('aria-pressed') === 'true';`);
+  }
+
+  raw(key = KEY) {
+    return this.js(`return localStorage.getItem(${JSON.stringify(key)});`);
+  }
+
+  async store(key = KEY) {
+    const s = await this.raw(key);
+    return s === null ? null : JSON.parse(s);
+  }
+
+  async key(name, code) {
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code: name, windowsVirtualKeyCode: code });
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code });
+  }
+
+  async shot(name) {
+    try {
+      fs.mkdirSync(SHOTS, { recursive: true });
+      const r = await this.send('Page.captureScreenshot', { format: 'png' });
+      const file = path.join(SHOTS, name.replace(/[^\w-]+/g, '_') + '.png');
+      fs.writeFileSync(file, Buffer.from(r.data, 'base64'));
+      return file;
+    } catch (e) {
+      return '(kein Bild: ' + e.message + ')';
+    }
+  }
+}
+
+/* ---------- Ablauf ---------- */
+
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
+let A = null;        // Hauptfenster
+let server = null, chrome = null, profile = null;
+let site = null;     // Kopie von docs/, die der Testserver ausliefert (Tests dürfen sie verändern)
+
+function entry(id, start, end, side = '') { return { id, start: ts(start), end: ts(end), side }; }
+function diaper(id, time, kind) { return { id, time: ts(time), kind }; }
+function state(entries = [], diapers = [], extra = {}) {
+  return { v: 2, entries, diapers, running: null, settings: { target: 0 }, lastBackup: 0, ...extra };
+}
+
+/* ---------- Tests ---------- */
+
+test('Erster Start: leere App, alle Dateien im Offline-Speicher', async () => {
+  await A.fresh();
+  assert.equal(await A.js('return document.title;'), 'Stillen');
+  assert.equal(await A.txt('#idle-label'), 'Willkommen');
+  assert.equal(await A.txt('#idle-big'), 'Noch keine Einträge');
+  assert.equal(await A.txt('#btn-main-label'), 'Stillen starten');
+  assert.equal(await A.txt('#btn-diaper'), 'Wickeln');
+  assert.match(await A.txt('.list-empty'), /Hier erscheinen die Einträge/);
+  assert.equal(await A.shown('#diaper-card'), false);
+  assert.equal(await A.shown('#backup-line'), false);
+  assert.equal(await A.shown('#install'), false, 'kein Installations-Hinweis am Computer');
+  assert.equal(await A.shown('#error-bar'), false);
+  assert.equal(await A.shown('#toast'), false);
+  assert.equal(await A.raw(), null, 'ohne Eingabe wird nichts gespeichert');
+  const cached = await A.js(`
+    await Promise.race([navigator.serviceWorker.ready, new Promise((r, j) => setTimeout(() => j(new Error('Offline-Helfer startet nicht')), 8000))]);
+    for (let i = 0; i < 80; i++) {
+      const keys = (await caches.keys()).filter((k) => k.startsWith('stillen-'));
+      if (keys.length === 1) {
+        const names = (await (await caches.open(keys[0])).keys()).map((r) => new URL(r.url).pathname.split('/').pop());
+        if (names.length >= 9) return names.sort();
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return [];`);
+  assert.deepEqual(cached, ['app.css', 'app.js', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'index.html', 'logic.js', 'manifest.webmanifest']);
+});
+
+test('Stillen: Start, Seite, Neuladen, Stopp, Rückgängig', async () => {
+  await A.fresh('2026-12-19T14:00:00');
+  await A.tap('#btn-main');
+  let s = await A.store();
+  near(s.running.start, ts('2026-12-19T14:00:00'));
+  assert.equal(s.v, 2);
+  assert.equal(await A.txt('#btn-main-label'), 'Fertig');
+  assert.equal(await A.shown('#running'), true);
+  assert.equal(await A.shown('#idle'), false);
+  assert.equal(await A.txt('#run-since'), '14:00');
+  assert.equal(await A.shown('#run-gap'), false);
+  assert.equal(await A.shown('#run-long'), false);
+
+  await A.clock('2026-12-19T14:05:35');
+  assert.match(await A.txt('#timer'), /^05:3\d$/);
+
+  await A.tap('#side-L');
+  assert.equal((await A.store()).running.side, 'L');
+  assert.equal(await A.pressed('#side-L'), true);
+  await sleep(380);
+  await A.tap('#side-R');
+  assert.equal((await A.store()).running.side, 'LR');
+  await sleep(380);
+  await A.tap('#side-L');
+  assert.equal((await A.store()).running.side, 'R');
+  assert.equal(await A.pressed('#side-L'), false);
+  assert.equal(await A.pressed('#side-R'), true);
+
+  await A.reload();
+  assert.equal(await A.txt('#btn-main-label'), 'Fertig', 'läuft nach dem Neuladen weiter');
+  assert.equal(await A.txt('#run-since'), '14:00');
+  assert.match(await A.txt('#timer'), /^05:[34]\d$/);
+  assert.equal(await A.pressed('#side-R'), true);
+
+  await A.clock('2026-12-19T14:25:10');
+  const startBefore = (await A.store()).running.start;
+  await A.tap('#btn-main');
+  s = await A.store();
+  assert.equal(s.running, null);
+  assert.equal(s.entries.length, 1);
+  assert.equal(s.entries[0].start, startBefore);
+  near(s.entries[0].end, ts('2026-12-19T14:25:10'));
+  assert.equal(s.entries[0].side, 'R');
+  assert.equal(await A.txt('#toast-text'), 'Gespeichert · 25 Min');
+  assert.equal(await A.txt('#btn-main-label'), 'Stillen starten');
+  assert.equal(await A.txt('#idle-label'), 'Seit dem letzten Anlegen');
+  assert.equal(await A.txt('#idle-big'), '25 Min');
+  assert.equal(await A.txt('#idle-detail'), 'Heute 14:00 – 14:25 · 25 Min · Rechts');
+  assert.deepEqual(await A.all('.row span'), ['14:00 – 14:25', '25 Min', 'R', '–']);
+  assert.equal(await A.txt('.day-title'), 'Heute');
+  assert.equal(await A.txt('.day-count'), '1 Mal gestillt');
+  assert.deepEqual(await A.all('.cols span'), ['Zeit', 'Dauer', 'Seite', 'Abstand']);
+  assert.equal(await A.shown('#backup-line'), true);
+
+  await A.tap('#toast-undo');
+  s = await A.store();
+  assert.equal(s.entries.length, 0, 'Rückgängig nimmt den Eintrag weg');
+  assert.equal(s.running.start, startBefore, 'und lässt die Uhr mit dem alten Beginn weiterlaufen');
+  assert.equal(s.running.side, 'R');
+  assert.equal(await A.txt('#btn-main-label'), 'Fertig');
+  assert.equal(await A.txt('#toast-text'), 'Zurückgenommen', 'Rückgängig wird sichtbar bestätigt');
+  assert.equal(await A.shown('#toast-undo'), false);
+
+  await sleep(900);
+  await A.tap('#btn-main');
+  s = await A.store();
+  assert.equal(s.entries.length, 1);
+  assert.equal(s.running, null);
+
+  // zweite Sitzung: Abstand von Beginn zu Beginn
+  await A.clock('2026-12-19T16:40:00');
+  assert.equal(await A.txt('#idle-big'), '2 Std 40 Min');
+  await A.tap('#btn-main');
+  assert.equal(await A.txt('#run-gap'), '2 Std 40 Min nach dem letzten Anlegen');
+  await A.clock('2026-12-19T16:52:00');
+  await A.tap('#btn-main');
+  assert.deepEqual(await A.all('.row span'), ['16:40 – 16:52', '12 Min', '', '2:40', '14:00 – 14:25', '25 Min', 'R', '–']);
+  assert.equal(await A.txt('.day-count'), '2 Mal gestillt');
+});
+
+test('Kurzmeldung verschwindet von selbst', async () => {
+  await A.fresh('2026-12-19T14:00:00');
+  await A.tap('#btn-main');
+  await A.tap('#btn-main');
+  assert.equal(await A.shown('#toast'), true);
+  await sleep(6300);
+  assert.equal(await A.shown('#toast'), false);
+  assert.equal((await A.store()).entries.length, 1);
+});
+
+test('Doppeltipps richten nichts an', async () => {
+  await A.fresh('2026-12-19T14:00:00');
+  const main = await A.locate('#btn-main');
+
+  // zweimal schnell auf „Stillen starten“: läuft, wird nicht gleich wieder gestoppt
+  await A.rawTap(main.x, main.y);
+  await A.rawTap(main.x, main.y);
+  await sleep(100);
+  let s = await A.store();
+  assert.ok(s.running, 'Uhr läuft');
+  assert.equal(s.entries.length, 0);
+
+  // zweimal schnell auf „Fertig“: genau ein Eintrag, keine neue Uhr
+  await sleep(900);
+  await A.rawTap(main.x, main.y);
+  await A.rawTap(main.x, main.y);
+  await sleep(100);
+  s = await A.store();
+  assert.equal(s.running, null);
+  assert.equal(s.entries.length, 1);
+
+  // zweimal schnell auf „Wickeln“: Fenster offen, noch nichts gespeichert – auch nicht durch den Knopf darunter
+  await sleep(900);
+  const dia = await A.locate('#btn-diaper');
+  await A.rawTap(dia.x, dia.y);
+  await A.rawTap(dia.x, dia.y);
+  await sleep(60);
+  assert.equal(await A.openDialog(), 'dlg-diaper');
+  assert.equal((await A.store()).diapers.length, 0);
+  await sleep(700);
+  // Doppeltipp auf „Beides“: die Kurzmeldung mit „Rückgängig“ erscheint genau unter dem Finger
+  for (const gap of [120, 250, 450, 900, 1500]) {
+    const before = (await A.store()).diapers.length;
+    if ((await A.openDialog()) !== 'dlg-diaper') await A.tap('#btn-diaper');
+    const k = await A.locate('#kind-NS');
+    for (const [dx, dy] of [[0, 0], [k.w / 2 - 6, -k.h / 2 + 6]]) {
+      if ((await A.openDialog()) !== 'dlg-diaper') await A.tap('#btn-diaper');
+      const n = (await A.store()).diapers.length;
+      await A.rawTap(k.x + dx, k.y + dy);
+      await sleep(gap);
+      await A.rawTap(k.x + dx, k.y + dy);
+      await sleep(150);
+      assert.equal((await A.store()).diapers.length, n + 1, `Doppeltipp (${gap} ms) nimmt die Windel nicht wieder weg`);
+      assert.equal(await A.openDialog(), '', 'und öffnet nichts');
+      assert.equal(await A.txt('#toast-text'), 'Windel notiert · beides');
+      await A.rawTap(k.x + dx, k.y + dy);   // und noch ein dritter, später Tipp an derselben Stelle
+      await sleep(150);
+      assert.equal((await A.store()).diapers.length, n + 1, 'auch ein später Tipp an derselben Stelle trifft nicht „Rückgängig“');
+      await A.js(`document.querySelectorAll('dialog[open]').forEach((d) => d.close());`);
+      await sleep(700);
+    }
+    assert.equal((await A.store()).diapers.length, before + 2);
+  }
+  assert.equal((await A.store()).running, null, 'dabei wurde keine Uhr gestartet');
+
+  // „Speichern“ doppelt und dreifach: der zweite Tipp trifft nicht, was nach dem Schließen darunter liegt
+  await A.tap('#btn-add');
+  const save = await A.locate('#edit-save');
+  for (const [dx, dy] of [[0, 0], [-save.w / 2 + 30, 0], [save.w / 2 - 30, save.h / 2 - 4]]) {
+    if ((await A.openDialog()) !== 'dlg-edit') await A.tap('#btn-add');
+    const n = (await A.store()).entries.length;
+    await A.rawTap(save.x + dx, save.y + dy);
+    await A.rawTap(save.x + dx + 6, save.y + dy - 5);
+    await sleep(250);
+    await A.rawTap(save.x + dx - 4, save.y + dy + 3);
+    await sleep(120);
+    s = await A.store();
+    assert.equal(s.entries.length, n + 1, 'Nachtrag gespeichert, genau einmal');
+    assert.equal(s.running, null, 'keine Uhr gestartet');
+    assert.equal(await A.openDialog(), '', 'kein Fenster geöffnet');
+    await sleep(700);
+    await A.tap('#toast-undo');
+  }
+  await A.tap('#btn-add');
+  await A.tap('#edit-save');
+  assert.equal((await A.store()).entries.length, 2);
+
+  // „Speichern“ beim Ändern doppelt: die Änderung bleibt (kein versehentliches Rückgängig)
+  await A.tap('.row:first-child');
+  await A.tap('#edit-side-R');
+  const es = await A.locate('#edit-save');
+  await A.rawTap(es.x + es.w / 2 - 20, es.y);
+  await sleep(200);
+  await A.rawTap(es.x + es.w / 2 - 20, es.y);
+  await sleep(150);
+  assert.equal((await A.store()).entries[0].side, 'R', 'Doppeltipp auf „Speichern“ behält die Änderung');
+  assert.equal(await A.txt('#toast-text'), 'Gespeichert');
+  await sleep(700);
+  await A.tap('#btn-main');
+  assert.ok((await A.store()).running, 'danach reagiert der Knopf wieder');
+
+  // Seite doppelt getippt: bleibt an
+  const left = await A.locate('#side-L');
+  await A.rawTap(left.x, left.y);
+  await A.rawTap(left.x, left.y);
+  await sleep(100);
+  assert.equal((await A.store()).running.side, 'L');
+
+  // Verwerfen braucht zwei getrennte Tipps
+  const dis = await A.locate('#btn-discard');
+  await A.rawTap(dis.x, dis.y);
+  await A.rawTap(dis.x, dis.y);
+  await sleep(100);
+  assert.ok((await A.store()).running, 'Doppeltipp verwirft nicht');
+  assert.equal(await A.txt('#btn-discard'), 'Wirklich verwerfen?');
+  // auch ein dritter schneller Tipp verwirft noch nicht
+  await sleep(230);
+  await A.rawTap(dis.x, dis.y);
+  await sleep(100);
+  assert.ok((await A.store()).running, 'Dreifachtipp verwirft nicht');
+  await sleep(400);
+  await A.tap('#btn-discard');
+  assert.equal((await A.store()).running, null);
+  assert.equal(await A.txt('#toast-text'), 'Verworfen');
+  await A.tap('#toast-undo');
+  s = await A.store();
+  assert.ok(s.running, 'Rückgängig holt die Uhr zurück');
+  assert.equal(s.running.side, 'L');
+
+  // Scharf geschalteter Knopf entschärft sich von selbst
+  await A.tap('#btn-discard');
+  assert.equal(await A.txt('#btn-discard'), 'Wirklich verwerfen?');
+  await sleep(3700);
+  assert.equal(await A.txt('#btn-discard'), 'Verwerfen');
+  assert.ok((await A.store()).running);
+});
+
+test('Schnell hintereinander an verschiedenen Stellen: jeder Tipp zählt sofort', async () => {
+  await A.fresh('2026-12-19T14:00:00');
+  const main = await A.locate('#btn-main'), dia = await A.locate('#btn-diaper');
+  // Wickeln → Nass → Stillen starten, ohne zu warten
+  await A.rawTap(dia.x, dia.y);
+  await sleep(60);
+  assert.equal(await A.openDialog(), 'dlg-diaper');
+  const wet = await A.locate('#kind-N');
+  await A.rawTap(wet.x, wet.y);
+  await sleep(60);
+  let s = await A.store();
+  assert.equal(s.diapers.length, 1, 'Wickeln → Nass direkt hintereinander');
+  assert.equal(await A.openDialog(), '');
+  await A.rawTap(main.x, main.y);
+  await sleep(100);
+  s = await A.store();
+  assert.ok(s.running, 'Nass → Stillen starten direkt hintereinander');
+  assert.equal(s.entries.length, 0);
+
+  // „Rückgängig“ gleich nach dem Erscheinen
+  await sleep(900);
+  await A.rawTap(dia.x, dia.y);
+  await sleep(60);
+  const both = await A.locate('#kind-NS');
+  await A.rawTap(both.x, both.y);
+  await sleep(80);
+  assert.equal((await A.store()).diapers.length, 2);
+  const undo = await A.locate('#toast-undo');
+  await A.rawTap(undo.x, undo.y);
+  await sleep(100);
+  assert.equal((await A.store()).diapers.length, 1, 'Rückgängig zählt sofort');
+  assert.equal(await A.txt('#toast-text'), 'Zurückgenommen');
+
+  // Einstellungen: Doppeltipp aufs Zahnrad schließt das Fenster nicht gleich wieder,
+  // ein Tipp daneben auf den dunklen Rand (andere Stelle) schließt es sofort
+  await sleep(700);
+  const gear = await A.locate('#btn-settings');
+  await A.rawTap(gear.x, gear.y);
+  await A.rawTap(gear.x + 5, gear.y + 4);
+  await sleep(80);
+  assert.equal(await A.openDialog(), 'dlg-settings', 'zweiter Tipp schließt nicht');
+  await sleep(150);
+  await A.rawTap(gear.x - 6, gear.y - 3);
+  await sleep(100);
+  assert.equal(await A.openDialog(), 'dlg-settings', 'dritter Tipp auch nicht');
+  await A.rawTap(gear.x - 150, gear.y + 40);
+  await sleep(100);
+  assert.equal(await A.openDialog(), '', 'Tipp an anderer Stelle schließt sofort');
+
+  // nach einer Pause geht auch dieselbe Stelle wieder
+  await sleep(1400);
+  await A.rawTap(gear.x, gear.y);
+  await sleep(100);
+  assert.equal(await A.openDialog(), 'dlg-settings');
+  await A.tap('#set-close');
+});
+
+test('„Ältere Tage“ doppelt getippt öffnet keinen Eintrag', async () => {
+  const entries = [];
+  const end = ts('2026-12-19T14:00:00');
+  for (let i = 0; i < 400; i++) { const st = end - i * 175 * MIN; entries.push({ id: 'e' + i, start: st, end: st + 15 * MIN, side: '' }); }
+  for (const gap of [40, 120, 300]) {
+    await A.fresh('2026-12-19T15:00:00', state(entries));
+    assert.equal((await A.all('.day')).length, 7);
+    const more = await A.locate('#btn-more');
+    await A.rawTap(more.x, more.y);
+    await sleep(gap);
+    // dort, wo eben der Knopf war (höchstens 12 px daneben), liegt jetzt eine Zeile
+    const dy = await A.js(`for (const d of [0, 12, -12]) { const h = document.elementFromPoint(${more.x}, ${more.y} + d); if (h && h.closest('.row')) return d; } return null;`);
+    assert.notEqual(dy, null, 'unter dem Finger liegt jetzt eine Zeile');
+    await A.rawTap(more.x, more.y + dy);
+    await sleep(150);
+    assert.equal(await A.openDialog(), '', `zweiter Tipp nach ${gap} ms öffnet die Zeile nicht`);
+    assert.equal((await A.all('.day')).length, 21, 'genau einmal erweitert');
+    // nach kurzer Pause lässt sich dieselbe Zeile ganz normal öffnen
+    await sleep(1300);
+    await A.rawTap(more.x, more.y + dy);
+    await sleep(100);
+    assert.equal(await A.openDialog(), 'dlg-edit');
+    await A.tap('#edit-cancel');
+  }
+});
+
+test('Nachtragen, Ändern, Löschen', async () => {
+  await A.fresh('2026-12-19T15:00:20');
+  await A.tap('#btn-add');
+  assert.equal(await A.openDialog(), 'dlg-edit');
+  assert.equal(await A.txt('#edit-title'), 'Nachtragen');
+  assert.equal(await A.val('#edit-date'), '2026-12-19');
+  assert.equal(await A.js(`return document.getElementById('edit-date').max;`), '2026-12-19');
+  assert.equal(await A.val('#edit-start'), '14:40');
+  assert.equal(await A.val('#edit-end'), '15:00');
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 20 Min');
+  assert.equal(await A.shown('#edit-delete'), false);
+  assert.equal(await A.shown('#edit-hint'), false);
+
+  await A.fill('#edit-start', '13:10');
+  await A.fill('#edit-end', '13:35');
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 25 Min');
+  await A.tap('#edit-side-L');
+  assert.equal(await A.pressed('#edit-side-L'), true);
+  await A.tap('#edit-save');
+  let s = await A.store();
+  assert.equal(s.entries.length, 1);
+  assert.deepEqual([s.entries[0].start, s.entries[0].end, s.entries[0].side], [ts('2026-12-19T13:10'), ts('2026-12-19T13:35'), 'L']);
+  assert.equal(await A.txt('#toast-text'), 'Nachgetragen · 25 Min');
+  assert.equal(await A.openDialog(), '');
+
+  // zweiter, früherer Eintrag: Reihenfolge und Abstand
+  await A.tap('#btn-add');
+  await A.fill('#edit-start', '10:00');
+  await A.fill('#edit-end', '10:20');
+  await A.tap('#edit-save');
+  assert.deepEqual(await A.all('.row span'), ['13:10 – 13:35', '25 Min', 'L', '3:10', '10:00 – 10:20', '20 Min', '', '–']);
+
+  // Fehlerfälle: nichts wird gespeichert, Fenster bleibt offen
+  const before = await A.raw();
+  await A.tap('#btn-add');
+  // nur wenig später als jetzt: eher ein Versehen – die App fragt nach, statt „gestern“ anzunehmen
+  await A.fill('#edit-start', '16:00');
+  assert.equal(await A.txt('#edit-preview'), 'Der Beginn liegt in der Zukunft. Stimmt das Datum?');
+  assert.equal(await A.val('#edit-date'), '2026-12-19');
+  await A.tap('#edit-save');
+  assert.equal(await A.openDialog(), 'dlg-edit');
+  // viel später als jetzt: das war gestern Abend – das Datumsfeld zeigt es sofort
+  await A.fill('#edit-start', '22:00');
+  await A.fill('#edit-end', '22:20');
+  assert.equal(await A.val('#edit-date'), '2026-12-18');
+  assert.equal(await A.txt('#edit-preview'), 'Gestern · Dauer: 20 Min');
+  // Datum von Hand auf heute: dann liegt 22:00 in der Zukunft
+  await A.fill('#edit-date', '2026-12-19');
+  assert.match(await A.txt('#edit-preview'), /Der Beginn liegt in der Zukunft/);
+  await A.tap('#edit-save');
+  assert.equal(await A.openDialog(), 'dlg-edit');
+  await A.fill('#edit-start', '14:50');
+  await A.fill('#edit-end', '15:30');
+  assert.equal(await A.txt('#edit-preview'), 'Das Ende liegt in der Zukunft.');
+  await A.tap('#edit-save');
+  await A.fill('#edit-start', '08:00');
+  await A.fill('#edit-end', '14:00');
+  assert.match(await A.txt('#edit-preview'), /Das wären 6 Std\. Bitte die Zeiten prüfen/);
+  await A.tap('#edit-save');
+  await A.fill('#edit-start', '');
+  assert.equal(await A.txt('#edit-preview'), 'Bitte die Uhrzeit für den Beginn wählen.');
+  await A.tap('#edit-save');
+  await A.fill('#edit-start', '09:00');
+  await A.fill('#edit-end', '');
+  assert.equal(await A.txt('#edit-preview'), 'Bitte die Uhrzeit für das Ende wählen.');
+  await A.tap('#edit-save');
+  await A.fill('#edit-date', '');
+  assert.equal(await A.txt('#edit-preview'), 'Bitte ein Datum wählen.');
+  await A.tap('#edit-save');
+  assert.equal(await A.openDialog(), 'dlg-edit');
+  assert.equal(await A.raw(), before, 'Speicher unverändert');
+  await A.tap('#edit-cancel');
+  assert.equal(await A.openDialog(), '');
+  assert.equal(await A.raw(), before);
+
+  // über Mitternacht
+  await A.tap('#btn-add');
+  await A.fill('#edit-date', '2026-12-18');
+  await A.fill('#edit-start', '23:40');
+  await A.fill('#edit-end', '00:10');
+  assert.equal(await A.txt('#edit-preview'), 'Gestern · Dauer: 30 Min (endet am nächsten Tag)');
+  await A.tap('#edit-save');
+  s = await A.store();
+  const night = s.entries.find((e) => e.start === ts('2026-12-18T23:40'));
+  assert.equal(night.end, ts('2026-12-19T00:10'));
+  assert.deepEqual(await A.all('.day-title'), ['Heute', 'Gestern']);
+  assert.deepEqual(await A.all('.day-count'), ['2 Mal gestillt', '1 Mal gestillt']);
+  assert.deepEqual(await A.all('.c-gap'), ['3:10', '10:20', '–']);
+
+  // ändern und zurücknehmen
+  await A.tap('.row:first-child');
+  assert.equal(await A.txt('#edit-title'), 'Eintrag ändern');
+  assert.equal(await A.val('#edit-start'), '13:10');
+  assert.equal(await A.val('#edit-end'), '13:35');
+  assert.equal(await A.pressed('#edit-side-L'), true);
+  assert.equal(await A.shown('#edit-delete'), true);
+  await A.fill('#edit-end', '13:40');
+  await A.tap('#edit-side-R');
+  await A.tap('#edit-save');
+  s = await A.store();
+  let e = s.entries[0];
+  assert.deepEqual([e.end, e.side], [ts('2026-12-19T13:40'), 'LR']);
+  assert.equal(await A.txt('#toast-text'), 'Gespeichert');
+  await A.tap('#toast-undo');
+  e = (await A.store()).entries[0];
+  assert.deepEqual([e.end, e.side], [ts('2026-12-19T13:35'), 'L']);
+
+  // unverändert speichern: nichts passiert
+  const same = await A.raw();
+  await A.tap('.row:first-child');
+  await A.tap('#edit-save');
+  assert.equal(await A.openDialog(), '');
+  assert.equal(await A.raw(), same);
+  assert.equal(await A.shown('#toast'), false);
+
+  // löschen mit zwei Tipps, zurückholen
+  await A.tap('.row:first-child');
+  const id = e.id;
+  await A.tap('#edit-delete');
+  assert.equal(await A.txt('#edit-delete'), 'Wirklich löschen?');
+  assert.equal((await A.store()).entries.length, 3);
+  await sleep(650);
+  await A.tap('#edit-delete');
+  s = await A.store();
+  assert.equal(s.entries.length, 2);
+  assert.equal(s.entries.some((x) => x.id === id), false);
+  assert.equal(await A.txt('#toast-text'), 'Gelöscht');
+  assert.equal(await A.openDialog(), '');
+  await A.tap('#toast-undo');
+  s = await A.store();
+  assert.equal(s.entries.length, 3);
+  assert.equal(s.entries[0].id, id, 'derselbe Eintrag ist wieder da');
+
+  // Fenster schließen: Tipp daneben und Escape
+  await A.tap('.row:first-child');
+  await A.rawTap(187, 30);
+  await sleep(600);
+  assert.equal(await A.openDialog(), '');
+  await A.tap('.row:first-child');
+  await A.key('Escape', 27);
+  await sleep(600);
+  assert.equal(await A.openDialog(), '');
+  await A.tap('.row:first-child');
+  assert.equal(await A.txt('#edit-title'), 'Eintrag ändern', 'lässt sich danach wieder öffnen');
+  assert.equal(await A.txt('#edit-delete'), 'Eintrag löschen', 'Löschen ist wieder entschärft');
+  await A.tap('#edit-cancel');
+  assert.equal(await A.raw(), same);
+});
+
+test('Sekunden bleiben beim Ändern erhalten, gleiche Minute macht keinen Tag daraus', async () => {
+  const data = state([{ id: 'kurz', start: ts('2026-12-19T14:05:40'), end: ts('2026-12-19T14:05:55'), side: '' },
+    { id: 'lang', start: ts('2026-12-19T12:05:40'), end: ts('2026-12-19T12:30:10'), side: 'L' }]);
+  await A.fresh('2026-12-19T15:00:00', data);
+  assert.deepEqual(await A.all('.row:first-child span'), ['14:05 – 14:05', '<1 Min', '', '2:00']);
+  await A.tap('.row:first-child');
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: unter 1 Min');
+  await A.tap('#edit-side-R');
+  await A.tap('#edit-save');
+  let s = await A.store();
+  let k = s.entries.find((e) => e.id === 'kurz');
+  assert.deepEqual([k.start, k.end, k.side], [ts('2026-12-19T14:05:40'), ts('2026-12-19T14:05:55'), 'R']);
+  await A.tap('.row:nth-child(2)');
+  await A.fill('#edit-end', '12:31');
+  await A.tap('#edit-save');
+  s = await A.store();
+  const l = s.entries.find((e) => e.id === 'lang');
+  assert.deepEqual([l.start, l.end], [ts('2026-12-19T12:05:40'), ts('2026-12-19T12:31:00')]);
+});
+
+test('Lange Sitzung: Hinweis und Korrektur', async () => {
+  await A.fresh('2026-12-19T09:00:00');
+  await A.tap('#btn-main');
+  await A.clock('2026-12-19T12:05:10');
+  assert.equal(await A.shown('#run-long'), true);
+  assert.match(await A.txt('#timer'), /^3:05:\d\d$/);
+  await A.tap('#btn-main');
+  assert.equal(await A.openDialog(), 'dlg-edit', 'nach über 2 Stunden fragt die App nach');
+  assert.equal(await A.txt('#edit-title'), 'Eintrag ändern');
+  assert.match(await A.txt('#edit-hint'), /^Das waren 3 Std 5 Min\. Falls du vergessen hast zu stoppen/);
+  assert.equal(await A.val('#edit-end'), '12:05');
+  let s = await A.store();
+  assert.equal(s.entries.length, 1, 'ist trotzdem schon gespeichert');
+  assert.equal(s.running, null);
+  await A.fill('#edit-end', '09:25');
+  await A.tap('#edit-save');
+  s = await A.store();
+  assert.equal(s.entries[0].end, ts('2026-12-19T09:25'));
+  assert.equal(await A.txt('.c-dur'), '25 Min');
+
+  // über 5 Stunden: unverändert speichern geht nicht, Abbrechen lässt den Eintrag stehen
+  await A.clock('2026-12-19T13:00:00');
+  await A.tap('#btn-main');
+  await A.clock('2026-12-19T19:10:00');
+  await A.tap('#btn-main');
+  assert.equal(await A.openDialog(), 'dlg-edit');
+  await A.tap('#edit-save');
+  assert.match(await A.txt('#edit-preview'), /Das wären 6 Std 10 Min/);
+  assert.equal(await A.openDialog(), 'dlg-edit');
+  await A.tap('#edit-cancel');
+  s = await A.store();
+  assert.equal(s.entries.length, 2);
+  assert.equal(await A.txt('.row:first-child .c-dur'), '6:10 Std');
+});
+
+test('Beginn der laufenden Uhr ändern', async () => {
+  await A.fresh('2026-12-19T10:00:20');
+  await A.tap('#btn-main');
+  const start = (await A.store()).running.start;
+  await A.tap('#btn-adjust');
+  assert.equal(await A.txt('#edit-title'), 'Beginn ändern');
+  assert.equal(await A.shown('#edit-end-field'), false);
+  assert.equal(await A.shown('#edit-side-row'), false);
+  assert.equal(await A.shown('#edit-delete'), false);
+  assert.equal(await A.val('#edit-start'), '10:00');
+  // unverändert speichern: die Sekunden bleiben
+  await A.tap('#edit-save');
+  assert.equal((await A.store()).running.start, start);
+  await A.tap('#btn-adjust');
+  await A.fill('#edit-start', '09:50');
+  assert.equal(await A.txt('#edit-preview'), 'Läuft dann seit 10 Min');
+  assert.equal(await A.val('#edit-date'), '2026-12-19');
+  await A.tap('#edit-save');
+  assert.equal((await A.store()).running.start, ts('2026-12-19T09:50:00'));
+  assert.equal(await A.txt('#run-since'), '09:50');
+  assert.match(await A.txt('#timer'), /^10:\d\d$/);
+  await A.tap('#btn-adjust');
+  await A.fill('#edit-start', '10:30');
+  assert.match(await A.txt('#edit-preview'), /Zukunft/);
+  await A.tap('#edit-save');
+  assert.equal(await A.openDialog(), 'dlg-edit');
+  await A.tap('#edit-cancel');
+  assert.equal((await A.store()).running.start, ts('2026-12-19T09:50:00'));
+});
+
+test('Wickeln: notieren, nachtragen, ändern, löschen', async () => {
+  await A.fresh('2026-12-19T14:00:10');
+  await A.tap('#btn-diaper');
+  assert.equal(await A.openDialog(), 'dlg-diaper');
+  assert.equal(await A.txt('#diaper-title'), 'Wickeln');
+  assert.equal(await A.val('#diaper-date'), '2026-12-19');
+  assert.equal(await A.val('#diaper-time'), '14:00');
+  assert.equal(await A.txt('#diaper-note'), 'Antippen genügt – das wird sofort gespeichert.');
+  assert.equal(await A.shown('#diaper-save'), false);
+  assert.equal(await A.shown('#diaper-delete'), false);
+  assert.deepEqual([await A.pressed('#kind-N'), await A.pressed('#kind-S'), await A.pressed('#kind-NS')], [false, false, false]);
+
+  await A.tap('#kind-N');
+  let s = await A.store();
+  assert.equal(s.diapers.length, 1);
+  assert.equal(s.diapers[0].kind, 'N');
+  near(s.diapers[0].time, ts('2026-12-19T14:00:10'));
+  assert.equal(s.v, 2);
+  assert.equal(await A.openDialog(), '');
+  assert.equal(await A.txt('#toast-text'), 'Windel notiert · nass');
+  assert.equal(await A.shown('#diaper-card'), true);
+  assert.equal(await A.txt('#diaper-last'), 'gerade eben · nass');
+  assert.equal(await A.txt('.dd-summary'), '1 Windel · 1 nass · 0 Stuhl');
+  assert.deepEqual(await A.all('.dchip'), ['14:00 nass']);
+  assert.equal(await A.txt('#idle-label'), 'Stillen');
+  assert.equal(await A.txt('#idle-big'), 'Noch kein Eintrag');
+  assert.equal(await A.shown('.cols'), false, 'keine Still-Spalten ohne Stillzeit');
+  assert.equal(await A.txt('.day-count'), '');
+  assert.equal(await A.shown('#backup-line'), true);
+
+  await A.tap('#toast-undo');
+  assert.equal((await A.store()).diapers.length, 0);
+  assert.equal(await A.shown('#diaper-card'), false);
+  assert.match(await A.txt('.list-empty'), /Hier erscheinen/);
+
+  await A.tap('#btn-diaper');
+  await A.tap('#kind-S');
+  await A.clock('2026-12-19T15:20:05');
+  assert.equal(await A.txt('#diaper-last'), 'vor 1 Std 20 Min · Stuhl');
+  await A.tap('#btn-diaper');
+  assert.equal(await A.val('#diaper-time'), '15:20');
+  await A.tap('#kind-NS');
+  assert.equal(await A.txt('#toast-text'), 'Windel notiert · beides');
+  assert.equal(await A.txt('#diaper-last'), 'gerade eben · beides');
+  await A.clock('2026-12-19T15:25:05');
+  assert.equal(await A.txt('#diaper-last'), 'vor 5 Min · beides');
+  assert.equal(await A.txt('.dd-summary'), '2 Windeln · 1 nass · 2 Stuhl');
+  assert.deepEqual(await A.all('.dchip'), ['15:20 beides', '14:00 Stuhl']);
+
+  // nachtragen mit eigener Uhrzeit
+  await A.tap('#btn-diaper');
+  await A.fill('#diaper-time', '12:30');
+  await A.tap('#kind-N');
+  s = await A.store();
+  assert.equal(s.diapers.length, 3);
+  assert.equal(s.diapers[2].time, ts('2026-12-19T12:30:00'), 'genau die gewählte Minute');
+  assert.deepEqual(await A.all('.dchip'), ['15:20 beides', '14:00 Stuhl', '12:30 nass']);
+  assert.equal(await A.txt('#diaper-last'), 'vor 5 Min · beides', 'die letzte Windel bleibt die späteste');
+
+  // Uhrzeit später als jetzt: das war gestern – Datum und Hinweis zeigen es sofort
+  const before = await A.raw();
+  await A.tap('#btn-diaper');
+  await A.fill('#diaper-time', '23:00');
+  assert.equal(await A.val('#diaper-date'), '2026-12-18');
+  assert.equal(await A.txt('#diaper-note'), 'Für gestern, 23:00. Antippen genügt – das wird sofort gespeichert.');
+  await A.fill('#diaper-time', '15:10');
+  assert.equal(await A.val('#diaper-date'), '2026-12-19');
+  assert.equal(await A.txt('#diaper-note'), 'Antippen genügt – das wird sofort gespeichert.');
+  // nur wenig später als jetzt: Versehen – nichts wird gespeichert
+  await A.fill('#diaper-time', '15:40');
+  assert.equal(await A.txt('#diaper-note'), 'Die Uhrzeit liegt in der Zukunft. Stimmt das Datum?');
+  assert.equal(await A.val('#diaper-date'), '2026-12-19');
+  await A.tap('#kind-N');
+  assert.equal(await A.openDialog(), 'dlg-diaper');
+  assert.equal(await A.raw(), before);
+  // Datum von Hand auf heute und eine Zeit, die noch kommt: geht nicht
+  await A.fill('#diaper-date', '2026-12-19');
+  await A.fill('#diaper-time', '23:00');
+  assert.match(await A.txt('#diaper-note'), /Die Uhrzeit liegt in der Zukunft/);
+  await A.tap('#kind-S');
+  assert.match(await A.txt('#diaper-note'), /Die Uhrzeit liegt in der Zukunft/);
+  assert.equal(await A.openDialog(), 'dlg-diaper');
+  await A.fill('#diaper-time', '');
+  await A.tap('#kind-S');
+  assert.equal(await A.txt('#diaper-note'), 'Bitte die Uhrzeit wählen.');
+  assert.equal(await A.raw(), before);
+  await A.tap('#diaper-cancel');
+
+  // gestern
+  await A.tap('#btn-diaper');
+  await A.fill('#diaper-date', '2026-12-18');
+  await A.fill('#diaper-time', '22:15');
+  await A.tap('#kind-S');
+  assert.deepEqual(await A.all('.day-title'), ['Heute', 'Gestern']);
+  assert.deepEqual(await A.all('.dd-summary'), ['3 Windeln · 2 nass · 2 Stuhl', '1 Windel · 0 nass · 1 Stuhl']);
+
+  // ändern: Art wählen speichert hier noch nicht
+  await A.tap('.day:first-of-type .dchip:nth-child(3)');
+  assert.equal(await A.txt('#diaper-title'), 'Windel ändern');
+  assert.deepEqual([await A.pressed('#kind-N'), await A.pressed('#kind-S'), await A.pressed('#kind-NS')], [true, false, false]);
+  assert.equal(await A.shown('#diaper-save'), true);
+  assert.equal(await A.shown('#diaper-delete'), true);
+  assert.equal(await A.val('#diaper-time'), '12:30');
+  assert.equal(await A.txt('#diaper-note'), '');
+  const mid = await A.raw();
+  await A.tap('#kind-NS');
+  assert.deepEqual([await A.pressed('#kind-N'), await A.pressed('#kind-NS')], [false, true]);
+  assert.equal(await A.raw(), mid);
+  assert.equal(await A.openDialog(), 'dlg-diaper');
+  await A.fill('#diaper-time', '12:45');
+  await A.tap('#diaper-save');
+  s = await A.store();
+  let d = s.diapers.find((x) => x.time === ts('2026-12-19T12:45'));
+  assert.equal(d.kind, 'NS');
+  assert.equal(await A.txt('#toast-text'), 'Gespeichert');
+  await A.tap('#toast-undo');
+  assert.equal(await A.raw(), mid, 'Rückgängig stellt genau den alten Stand her');
+
+  // unverändert speichern
+  await A.tap('.day:first-of-type .dchip:nth-child(3)');
+  await A.tap('#diaper-save');
+  assert.equal(await A.openDialog(), '');
+  assert.equal(await A.raw(), mid);
+  assert.equal(await A.shown('#toast'), false);
+
+  // löschen und zurückholen
+  await A.tap('.day:first-of-type .dchip:nth-child(1)');
+  await A.tap('#diaper-delete');
+  assert.equal(await A.txt('#diaper-delete'), 'Wirklich löschen?');
+  await sleep(650);
+  await A.tap('#diaper-delete');
+  s = await A.store();
+  assert.equal(s.diapers.length, 3);
+  assert.equal(await A.txt('#toast-text'), 'Gelöscht');
+  assert.equal(await A.txt('#diaper-last'), 'vor 1 Std 25 Min · Stuhl');
+  await A.tap('#toast-undo');
+  assert.equal(await A.raw(), mid);
+
+  // Eingabetaste im neuen Fenster speichert nichts
+  await A.tap('#btn-diaper');
+  await A.js(`document.getElementById('diaper-form').requestSubmit();`);
+  assert.equal(await A.txt('#diaper-note'), 'Bitte antippen, was in der Windel war.');
+  assert.equal(await A.raw(), mid);
+  await A.tap('#diaper-cancel');
+});
+
+test('Wickeln: offenes Fenster geht mit der Uhr mit', async () => {
+  await A.fresh('2026-12-19T15:25:00');
+  await A.tap('#btn-diaper');
+  assert.equal(await A.val('#diaper-time'), '15:25');
+  await A.js('__qa.add(2 * 60000);');
+  await sleep(1300);
+  assert.equal(await A.val('#diaper-time'), '15:27', 'unberührt zeigt das Fenster die aktuelle Zeit');
+  await A.tap('#kind-N');
+  near((await A.store()).diapers[0].time, ts('2026-12-19T15:27:02'));
+
+  // angefasst: bleibt stehen
+  await A.tap('#btn-diaper');
+  await A.fill('#diaper-time', '15:00');
+  await A.js('__qa.add(3 * 60000);');
+  await sleep(1300);
+  assert.equal(await A.val('#diaper-time'), '15:00');
+  await A.tap('#kind-S');
+  assert.equal((await A.store()).diapers[1].time, ts('2026-12-19T15:00:00'));
+});
+
+test('Stillen und Wickeln zusammen', async () => {
+  await A.fresh('2026-12-19T14:00:00');
+  await A.tap('#btn-main');
+  await A.clock('2026-12-19T14:10:00');
+  await A.tap('#btn-diaper');
+  await A.tap('#kind-N');
+  let s = await A.store();
+  assert.ok(s.running, 'die Still-Uhr läuft beim Wickeln weiter');
+  assert.equal(s.diapers.length, 1);
+  assert.equal(await A.shown('#running'), true);
+  assert.equal(await A.txt('#diaper-last'), 'gerade eben · nass');
+  await A.clock('2026-12-19T14:20:00');
+  await A.tap('#btn-main');
+  s = await A.store();
+  assert.equal(s.entries.length, 1);
+  assert.equal(s.diapers.length, 1);
+  assert.deepEqual(await A.all('.row span'), ['14:00 – 14:20', '20 Min', '', '–']);
+  assert.deepEqual(await A.all('.dchip'), ['14:10 nass']);
+  assert.equal(await A.txt('.dd-summary'), '1 Windel · 1 nass · 0 Stuhl');
+  // Einstellungen zählen beides
+  await A.tap('#btn-settings');
+  assert.equal(await A.txt('#info-count'), '1 Stillzeit · 1 Windel seit 19. Dez. 2026');
+  await A.tap('#set-close');
+});
+
+test('Tageswechsel um Mitternacht', async () => {
+  const data = state([entry('e1', '2026-12-19T23:30:00', '2026-12-19T23:50:00', 'L')], [diaper('d1', '2026-12-19T23:57:00', 'N')]);
+  await A.fresh('2026-12-19T23:58:30', data);
+  assert.deepEqual(await A.all('.day-title'), ['Heute']);
+  assert.equal(await A.txt('#idle-detail'), 'Heute 23:30 – 23:50 · 20 Min · Links');
+  await A.js('__qa.add(2 * 60000);');
+  await sleep(1300);
+  assert.deepEqual(await A.all('.day-title'), ['Gestern'], 'die Liste rückt von selbst um');
+  assert.equal(await A.txt('#idle-detail'), 'Gestern 23:30 – 23:50 · 20 Min · Links');
+  assert.equal(await A.txt('#idle-big'), '30 Min');
+  assert.equal(await A.txt('#diaper-last'), 'vor 3 Min · nass');
+  // neuer Eintrag nach Mitternacht landet unter Heute
+  await A.tap('#btn-diaper');
+  assert.equal(await A.val('#diaper-date'), '2026-12-20');
+  await A.tap('#kind-S');
+  assert.deepEqual(await A.all('.day-title'), ['Heute', 'Gestern']);
+  // Nachtragen kurz nach Mitternacht schlägt gestern vor
+  await A.clock('2026-12-20T00:10:00');
+  await A.tap('#btn-add');
+  assert.equal(await A.val('#edit-date'), '2026-12-19');
+  assert.equal(await A.val('#edit-start'), '23:50');
+  assert.equal(await A.val('#edit-end'), '00:10');
+  assert.equal(await A.txt('#edit-preview'), 'Gestern · Dauer: 20 Min (endet am nächsten Tag)');
+  await A.tap('#edit-cancel');
+});
+
+test('Kurz nach Mitternacht korrigieren: nichts rutscht um einen Tag', async () => {
+  // Nachtragen um 00:15 – im Datumsfeld steht als Vorgabe noch gestern
+  await A.fresh('2026-12-19T00:15:10');
+  await A.tap('#btn-add');
+  assert.deepEqual([await A.val('#edit-date'), await A.val('#edit-start'), await A.val('#edit-end')], ['2026-12-18', '23:55', '00:15']);
+  await A.fill('#edit-start', '00:02');
+  await A.fill('#edit-end', '00:12');
+  assert.equal(await A.val('#edit-date'), '2026-12-19', 'das Datumsfeld springt mit auf heute');
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 10 Min');
+  await A.tap('#edit-save');
+  let s = await A.store();
+  assert.deepEqual([s.entries[0].start, s.entries[0].end], [ts('2026-12-19T00:02'), ts('2026-12-19T00:12')]);
+  assert.equal(await A.txt('#idle-big'), '13 Min');
+  assert.deepEqual(await A.all('.day-title'), ['Heute']);
+
+  // Eintrag von 23:55 bis 00:15 (per Uhr): Beginn auf 00:02 korrigieren
+  await A.fresh('2026-12-19T08:00:00', state([{ id: 'n1', start: ts('2026-12-18T23:55:20'), end: ts('2026-12-19T00:15:40'), side: 'L' }]));
+  await A.tap('.row');
+  assert.equal(await A.val('#edit-date'), '2026-12-18');
+  await A.fill('#edit-start', '00:02');
+  assert.equal(await A.val('#edit-date'), '2026-12-19');
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 13 Min');
+  await A.tap('#edit-save');
+  s = await A.store();
+  assert.deepEqual([s.entries[0].start, s.entries[0].end], [ts('2026-12-19T00:02'), ts('2026-12-19T00:15:40')]);
+  // und wieder zurück auf 23:55
+  await sleep(700);
+  await A.tap('.row');
+  await A.fill('#edit-start', '23:55');
+  assert.equal(await A.val('#edit-date'), '2026-12-18');
+  assert.equal(await A.txt('#edit-preview'), 'Gestern · Dauer: 20 Min (endet am nächsten Tag)');
+  await A.tap('#edit-save');
+  s = await A.store();
+  assert.deepEqual([s.entries[0].start, s.entries[0].end], [ts('2026-12-18T23:55'), ts('2026-12-19T00:15:40')]);
+
+  // laufende Uhr seit 23:55, um 00:10 den Beginn auf 00:02 stellen
+  await A.fresh('2026-12-19T00:10:00', state([], [], { running: { start: ts('2026-12-18T23:55:00'), side: '' } }));
+  assert.match(await A.txt('#timer'), /^15:\d\d$/);
+  await A.tap('#btn-adjust');
+  await A.fill('#edit-start', '00:02');
+  assert.equal(await A.txt('#edit-preview'), 'Läuft dann seit 8 Min');
+  await A.tap('#edit-save');
+  assert.equal((await A.store()).running.start, ts('2026-12-19T00:02'));
+  assert.match(await A.txt('#timer'), /^08:\d\d$/, 'nicht 24 Stunden');
+  // eine Zeit, die erst noch kommt, wird abgelehnt statt auf gestern gelegt
+  await A.tap('#btn-adjust');
+  await A.fill('#edit-start', '00:30');
+  assert.match(await A.txt('#edit-preview'), /Der Beginn liegt in der Zukunft/);
+  await A.tap('#edit-cancel');
+
+  // Windel von 23:50, um 00:20 auf 00:05 korrigieren
+  await A.fresh('2026-12-19T00:20:00', state([], [diaper('w1', '2026-12-18T23:50:00', 'N')]));
+  await A.tap('.dchip');
+  await A.fill('#diaper-time', '00:05');
+  assert.equal(await A.val('#diaper-date'), '2026-12-19');
+  await A.tap('#diaper-save');
+  assert.equal((await A.store()).diapers[0].time, ts('2026-12-19T00:05'));
+  assert.equal(await A.txt('#diaper-last'), 'vor 15 Min · nass');
+});
+
+test('Große Korrekturen: der Tag im Formular gilt, nichts springt um einen Tag', async () => {
+  // abends den Eintrag von eben auf heute früh stellen (falschen Eintrag erwischt) – und wieder zurück
+  await A.fresh('2026-12-19T21:05:00', state([entry('a', '2026-12-19T20:40:00', '2026-12-19T21:00:00')], [diaper('w', '2026-12-19T21:00:12', 'N')]));
+  await A.tap('.row');
+  await A.fill('#edit-start', '08:10');
+  await A.fill('#edit-end', '08:30');
+  assert.equal(await A.val('#edit-date'), '2026-12-19');
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 20 Min');
+  await A.tap('#edit-save');
+  let s = await A.store();
+  assert.deepEqual([s.entries[0].start, s.entries[0].end], [ts('2026-12-19T08:10'), ts('2026-12-19T08:30')]);
+  await A.tap('.row');
+  await A.fill('#edit-start', '20:30');
+  assert.equal(await A.txt('#edit-preview'), 'Das Ende liegt in der Zukunft.', 'erst der Beginn geändert: Nachfrage, kein Sprung auf gestern');
+  await A.fill('#edit-end', '20:50');
+  assert.equal(await A.val('#edit-date'), '2026-12-19');
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 20 Min');
+  await A.tap('#edit-save');
+  s = await A.store();
+  assert.deepEqual([s.entries[0].start, s.entries[0].end], [ts('2026-12-19T20:30'), ts('2026-12-19T20:50')]);
+  assert.deepEqual(await A.all('.day-title'), ['Heute']);
+
+  // Windel von 21:00 auf 08:30
+  await A.tap('.dchip');
+  await A.fill('#diaper-time', '08:30');
+  assert.equal(await A.val('#diaper-date'), '2026-12-19');
+  assert.equal(await A.txt('#diaper-note'), '');
+  await A.tap('#diaper-save');
+  assert.equal((await A.store()).diapers[0].time, ts('2026-12-19T08:30'));
+  // eine Uhrzeit, die heute erst noch kommt: Nachfrage statt „gestern“
+  await A.tap('.dchip');
+  await A.fill('#diaper-time', '23:00');
+  assert.equal(await A.txt('#diaper-note'), 'Die Uhrzeit liegt in der Zukunft. Stimmt das Datum?');
+  await A.tap('#diaper-save');
+  assert.equal(await A.openDialog(), 'dlg-diaper');
+  assert.equal((await A.store()).diapers[0].time, ts('2026-12-19T08:30'));
+  // mit dem Datum von gestern geht es
+  await A.fill('#diaper-date', '2026-12-18');
+  assert.equal(await A.txt('#diaper-note'), 'Für gestern, 23:00.');
+  await A.tap('#diaper-save');
+  assert.equal((await A.store()).diapers[0].time, ts('2026-12-18T23:00'));
+
+  // Uhr über Nacht vergessen: morgens „Fertig“, dann den Beginn auf 08:40 stellen
+  await A.fresh('2026-12-19T09:00:25', state([], [], { running: { start: ts('2026-12-18T20:00:10'), side: '' } }));
+  await A.tap('#btn-main');
+  assert.equal(await A.openDialog(), 'dlg-edit');
+  assert.equal(await A.val('#edit-date'), '2026-12-18');
+  assert.deepEqual([await A.val('#edit-start'), await A.val('#edit-end')], ['20:00', '09:00']);
+  await A.fill('#edit-start', '08:40');
+  assert.equal(await A.val('#edit-date'), '2026-12-19', 'das Datumsfeld zeigt jetzt heute');
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 20 Min');
+  await A.tap('#edit-save');
+  s = await A.store();
+  assert.equal(s.entries.length, 1);
+  assert.equal(s.entries[0].start, ts('2026-12-19T08:40'), 'heute 08:40, nicht gestern');
+  near(s.entries[0].end, ts('2026-12-19T09:00:25'));
+  assert.deepEqual(await A.all('.day-title'), ['Heute']);
+  assert.equal(await A.txt('.c-dur'), '20 Min');
+
+  // dasselbe, aber sie stellt Beginn und Ende neu
+  await A.fresh('2026-12-19T09:00:25', state([], [], { running: { start: ts('2026-12-18T20:00:10'), side: '' } }));
+  await A.tap('#btn-main');
+  await A.fill('#edit-start', '08:40');
+  await A.fill('#edit-end', '08:55');
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 15 Min');
+  await A.tap('#edit-save');
+  s = await A.store();
+  assert.deepEqual([s.entries[0].start, s.entries[0].end], [ts('2026-12-19T08:40'), ts('2026-12-19T08:55')]);
+
+  // oder: gestern Abend wirklich gestillt und nur das Stoppen vergessen – das Ende auf 20:25
+  await A.fresh('2026-12-19T09:00:25', state([], [], { running: { start: ts('2026-12-18T20:00:10'), side: '' } }));
+  await A.tap('#btn-main');
+  await A.fill('#edit-end', '20:25');
+  assert.equal(await A.txt('#edit-preview'), 'Gestern · Dauer: 25 Min');
+  await A.tap('#edit-save');
+  s = await A.store();
+  assert.deepEqual([s.entries[0].start, s.entries[0].end], [ts('2026-12-18T20:00:10'), ts('2026-12-18T20:25')]);
+
+  // Uhr läuft seit gestern Abend: „ändern“ auf 08:50 meint heute
+  await A.fresh('2026-12-19T09:00:20', state([], [], { running: { start: ts('2026-12-18T20:00:10'), side: '' } }));
+  await A.tap('#btn-adjust');
+  await A.fill('#edit-start', '08:50');
+  assert.equal(await A.txt('#edit-preview'), 'Läuft dann seit 10 Min');
+  assert.equal(await A.val('#edit-date'), '2026-12-19');
+  await A.tap('#edit-save');
+  assert.equal((await A.store()).running.start, ts('2026-12-19T08:50'));
+  assert.match(await A.txt('#timer'), /^10:\d\d$/);
+});
+
+test('Zeitumstellung: Abstände und Dauer stimmen', async () => {
+  // Nacht auf den 25.10.2026: 3 Uhr wird wieder 2 Uhr
+  const a = ts('2026-10-25T01:30:00'), b = a + 3 * HOUR;
+  const data = state([{ id: 'b', start: b, end: b + 20 * MIN, side: '' }, { id: 'a', start: a, end: a + 20 * MIN, side: '' }]);
+  await A.fresh(b + 30 * MIN, data);
+  assert.deepEqual(await A.all('.c-time'), ['03:30 – 03:50', '01:30 – 01:50']);
+  assert.deepEqual(await A.all('.c-gap'), ['3:00', '–'], 'echte 3 Stunden, auch wenn die Uhr nur 2 zeigt');
+  assert.equal(await A.txt('#idle-big'), '30 Min');
+
+  // Eintrag in der zweiten 2-Uhr-Stunde: nur die Seite ändern verschiebt die Zeiten nicht
+  const c = new Date('2026-10-25T02:10:20+01:00').getTime(), d = new Date('2026-10-25T02:40:05+01:00').getTime();
+  const e0 = new Date('2026-10-24T23:30:00+02:00').getTime();
+  await A.fresh(new Date('2026-10-25T09:00:00+01:00').getTime(), state([{ id: 'z', start: c, end: d, side: '' }, { id: 'y', start: e0, end: e0 + 20 * MIN, side: '' }]));
+  assert.deepEqual(await A.all('.c-gap'), ['3:40', '–']);
+  await A.tap('.row:first-child');
+  assert.deepEqual([await A.val('#edit-start'), await A.val('#edit-end')], ['02:10', '02:40']);
+  assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 30 Min');
+  await A.tap('#edit-side-L');
+  await A.tap('#edit-save');
+  const z = (await A.store()).entries.find((x) => x.id === 'z');
+  assert.deepEqual([z.start, z.end, z.side], [c, d, 'L']);
+  assert.deepEqual(await A.all('.c-gap'), ['3:40', '–']);
+});
+
+test('Nächstes Stillen anzeigen', async () => {
+  await A.fresh('2026-12-19T16:20:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00')]));
+  assert.equal(await A.shown('#idle-next'), false);
+  await A.tap('#btn-settings');
+  assert.equal(await A.openDialog(), 'dlg-settings');
+  assert.equal(await A.val('#set-target'), '0');
+  await A.fill('#set-target', '180');
+  assert.equal((await A.store()).settings.target, 180);
+  await A.tap('#set-close');
+  assert.equal(await A.txt('#idle-next'), 'Nächstes etwa um 17:05');
+  await A.clock('2026-12-19T17:30:00');
+  assert.equal(await A.txt('#idle-next'), 'Fällig seit etwa 17:05');
+  await A.clock('2026-12-20T05:30:00');
+  assert.equal(await A.shown('#idle-next'), false, 'nach 12 Stunden kein Hinweis mehr');
+  await A.clock('2026-12-19T16:20:00');
+  await A.reload();
+  assert.equal(await A.txt('#idle-next'), 'Nächstes etwa um 17:05', 'Einstellung bleibt gespeichert');
+  await A.tap('#btn-settings');
+  assert.equal(await A.val('#set-target'), '180');
+  await A.fill('#set-target', '0');
+  await A.tap('#set-close');
+  assert.equal(await A.shown('#idle-next'), false);
+});
+
+test('Sicherung erstellen und einlesen', async () => {
+  const data = state(
+    [entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L'), entry('e2', '2026-12-19T11:00:00', '2026-12-19T11:20:00', 'R'), entry('e3', '2026-12-18T22:00:00', '2026-12-18T22:25:00', 'LR')],
+    [diaper('d1', '2026-12-19T12:00:00', 'N'), diaper('d2', '2026-12-18T21:00:00', 'NS')],
+    { settings: { target: 150 } });
+  await A.fresh('2026-12-19T16:00:00', data);
+  await A.tap('#btn-settings');
+  assert.equal(await A.txt('#info-count'), '3 Stillzeiten · 2 Windeln seit 18. Dez. 2026');
+  assert.equal(await A.txt('#info-backup'), 'Zuletzt gesichert: noch nie');
+  assert.match(await A.txt('#info-version'), /^Version 1\.1\.0/);
+  await A.js(`window.__dl = null;
+    URL.createObjectURL = (b) => { window.__blob = b; return 'blob:qa'; };
+    HTMLAnchorElement.prototype.click = function () { window.__dl = this.download; };`);
+  await A.tap('#btn-export');
+  assert.equal(await A.txt('#import-status'), 'Sicherung als Datei gespeichert.');
+  assert.equal(await A.js('return window.__dl;'), 'Stillen-Sicherung-2026-12-19.json');
+  const text = await A.js('return await window.__blob.text();');
+  const backup = JSON.parse(text);
+  assert.equal(backup.app, 'stillen');
+  assert.equal(backup.v, 2);
+  assert.deepEqual([backup.entries.length, backup.diapers.length, backup.anzahl, backup.windeln, backup.settings.target], [3, 2, 3, 2, 150]);
+  near((await A.store()).lastBackup, ts('2026-12-19T16:00:00'));
+  assert.equal(await A.txt('#info-backup'), 'Zuletzt gesichert: heute');
+  await A.tap('#set-close');
+  assert.match(await A.txt('#backup-when'), /^Zuletzt gesichert: heute/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-sicherung-'));
+  const good = path.join(dir, 'Stillen-Sicherung.json');
+  const junk = path.join(dir, 'Quatsch.json');
+  const old = path.join(dir, 'Alt.json');
+  fs.writeFileSync(good, text);
+  fs.writeFileSync(junk, 'Hallo, das ist keine Sicherung');
+  fs.writeFileSync(old, JSON.stringify({ app: 'stillen', v: 1, entries: [{ id: 'alt1', start: ts('2026-12-10T10:00:00'), end: ts('2026-12-10T10:15:00'), side: 'L' }], settings: { target: 0 } }));
+  const pick = async (file) => {
+    const { result } = await A.send('Runtime.evaluate', { expression: `document.getElementById('file-import')` });
+    await A.send('DOM.setFileInputFiles', { files: [file], objectId: result.objectId });
+    await sleep(350);
+  };
+
+  // leeres Gerät: alles kommt zurück
+  await A.fresh('2026-12-19T16:05:00');
+  await A.tap('#btn-settings');
+  await pick(good);
+  assert.equal(await A.txt('#import-status'), '5 Einträge übernommen.');
+  let s = await A.store();
+  assert.deepEqual([s.entries.length, s.diapers.length, s.settings.target], [3, 2, 150]);
+  assert.equal(await A.val('#set-target'), '150');
+  assert.equal(await A.txt('#info-count'), '3 Stillzeiten · 2 Windeln seit 18. Dez. 2026');
+  assert.deepEqual(s.entries.map((e) => e.id), ['e1', 'e2', 'e3']);
+  // zweimal einlesen verdoppelt nichts
+  await pick(good);
+  assert.equal(await A.txt('#import-status'), 'Alles schon da – nichts Neues in der Sicherung.');
+  assert.equal((await A.store()).entries.length, 3);
+  // falsche Datei
+  const before = await A.raw();
+  await pick(junk);
+  assert.equal(await A.txt('#import-status'), 'Das ist keine Stillen-Sicherung.');
+  assert.equal(await A.raw(), before);
+  // alte Sicherung (ohne Windeln) geht weiter
+  await pick(old);
+  assert.equal(await A.txt('#import-status'), '1 Eintrag übernommen.');
+  s = await A.store();
+  assert.deepEqual([s.entries.length, s.diapers.length], [4, 2]);
+  await A.tap('#set-close');
+  assert.equal((await A.all('.row')).length, 4);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Daten der ersten Fassung (ohne Windeln) werden übernommen', async () => {
+  // genau so hat Fassung 1.0.0 gespeichert
+  const alt = { v: 1, entries: [{ id: 'mj5k2a-1x9zq7abcd', start: ts('2026-12-19T15:18:02'), end: ts('2026-12-19T15:19:01'), side: 'L' }, { id: 'mj5k1z-77aa', start: ts('2026-12-19T11:00:00'), end: ts('2026-12-19T11:25:00'), side: '' }], running: { start: ts('2026-12-19T15:40:00'), side: 'R' }, settings: { target: 180 }, lastBackup: ts('2026-12-19T15:19:30') };
+  await A.js(`localStorage.clear(); __qa.set(${ts('2026-12-19T15:45:00')});
+    localStorage.setItem(${JSON.stringify(KEY)}, ${JSON.stringify(JSON.stringify(alt))});
+    localStorage.setItem(${JSON.stringify(KEY + '.vorher')}, ${JSON.stringify(JSON.stringify({ ...alt, running: null }))});`);
+  await A.reload();
+  assert.equal(await A.shown('#error-bar'), false);
+  assert.equal(await A.txt('#btn-main-label'), 'Fertig', 'die laufende Uhr läuft weiter');
+  assert.equal(await A.txt('#run-since'), '15:40');
+  assert.equal(await A.pressed('#side-R'), true);
+  assert.deepEqual(await A.all('.c-time'), ['15:18 – 15:19', '11:00 – 11:25']);
+  assert.equal((await A.store()).v, 1, 'nur ansehen ändert den Speicher nicht');
+  await A.tap('#btn-diaper');
+  await A.tap('#kind-N');
+  let s = await A.store();
+  assert.equal(s.v, 2);
+  assert.deepEqual(s.entries, alt.entries);
+  assert.deepEqual(s.running, alt.running);
+  assert.equal(s.settings.target, 180);
+  assert.equal(s.lastBackup, alt.lastBackup);
+  assert.equal(s.diapers.length, 1);
+  assert.equal((await A.store(KEY + '.vorher')).v, 1, 'der alte Stand liegt als Kopie daneben');
+  await A.tap('#btn-main');
+  s = await A.store();
+  assert.equal(s.entries.length, 3);
+  assert.equal(s.entries[0].side, 'R');
+});
+
+test('Beschädigter oder gesperrter Speicher', async () => {
+  // Hauptstand kaputt: die Kopie davor springt ein
+  await A.fresh('2026-12-19T14:00:00', state([entry('e1', '2026-12-19T10:00:00', '2026-12-19T10:20:00')]));
+  await A.tap('#btn-diaper');
+  await A.tap('#kind-N');   // erzeugt die Kopie „vorher“ (1 Stillzeit, 0 Windeln)
+  await A.js(`localStorage.setItem(${JSON.stringify(KEY)}, '{"v":2,"entries":[{"id":"x"');`);
+  await A.reload();
+  assert.equal(await A.txt('#toast-text'), 'Die Einträge wurden wiederhergestellt.');
+  assert.equal((await A.all('.row')).length, 1);
+  assert.equal((await A.store()).entries.length, 1, 'repariert zurückgeschrieben');
+  assert.equal(await A.raw(KEY + '.defekt'), '{"v":2,"entries":[{"id":"x"', 'kaputter Stand aufgehoben');
+  assert.equal(await A.shown('#error-bar'), false);
+
+  // beides kaputt: klare Meldung, App bleibt benutzbar
+  await A.js(`localStorage.setItem(${JSON.stringify(KEY)}, 'kaputt'); localStorage.setItem(${JSON.stringify(KEY + '.vorher')}, '[]');`);
+  await A.reload();
+  assert.match(await A.txt('#error-bar'), /Die gespeicherten Daten waren beschädigt/);
+  assert.equal(await A.txt('#idle-big'), 'Noch keine Einträge');
+  await A.tap('#btn-main');
+  assert.ok((await A.store()).running);
+  assert.equal(await A.shown('#error-bar'), false, 'Meldung verschwindet nach dem ersten gelungenen Speichern');
+  await A.tap('#btn-main');
+
+  // Stand einer neueren Fassung: nicht überschreiben
+  const neuer = JSON.stringify({ v: 3, entries: [{ id: 'n1', start: ts('2026-12-19T10:00:00'), end: ts('2026-12-19T10:20:00'), side: '' }], neu: { etwas: 1 } });
+  await A.js(`localStorage.clear(); localStorage.setItem(${JSON.stringify(KEY)}, ${JSON.stringify(neuer)});`);
+  await A.reload();
+  assert.match(await A.txt('#error-bar'), /Es gibt eine neuere Version/);
+  assert.equal((await A.all('.row')).length, 1, 'zeigt, was sie versteht');
+  await A.tap('#btn-main');
+  await A.tap('#btn-diaper');
+  await A.tap('#kind-N');
+  assert.equal(await A.raw(), neuer, 'kein Byte geändert');
+  assert.equal(await A.txt('#btn-main-label'), 'Stillen starten');
+  assert.match(await A.txt('#error-bar'), /Es gibt eine neuere Version/);
+  assert.equal(await A.openDialog(), 'dlg-diaper', 'Fenster bleibt offen, damit nichts als gespeichert gilt');
+  assert.match(await A.txt('#diaper-note'), /Konnte nicht speichern/);
+  await A.tap('#diaper-cancel');
+
+  // Speicher voll: Meldung, nichts tut so, als wäre gespeichert
+  await A.fresh('2026-12-19T14:00:00', state([entry('e1', '2026-12-19T10:00:00', '2026-12-19T10:20:00')]));
+  const before = await A.raw();
+  await A.js(`window.__set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function () { const e = new Error('voll'); e.name = 'QuotaExceededError'; throw e; };`);
+  await A.tap('#btn-main');
+  assert.match(await A.txt('#error-bar'), /Der Speicher ist voll/);
+  assert.equal(await A.txt('#btn-main-label'), 'Stillen starten', 'zeigt keine laufende Uhr');
+  assert.equal(await A.raw(), before);
+  await A.js(`Storage.prototype.setItem = window.__set;`);
+  await A.tap('#btn-main');
+  assert.ok((await A.store()).running);
+  assert.equal(await A.shown('#error-bar'), false);
+  await A.tap('#btn-main');
+
+  // Speicher ganz gesperrt (z. B. „Alle Cookies blockieren“)
+  const { identifier } = await A.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('gesperrt', 'SecurityError'); } });`
+  });
+  await A.reload();
+  assert.match(await A.txt('#error-bar'), /lässt die App gerade nichts speichern/);
+  await A.tap('#btn-main');
+  assert.match(await A.txt('#error-bar'), /Speichern ist auf diesem Gerät gerade nicht möglich/);
+  assert.equal(await A.txt('#btn-main-label'), 'Stillen starten');
+  await A.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await A.reload();
+  assert.equal((await A.all('.row')).length, 2, 'danach ist alles wieder da');
+});
+
+test('Zwei Fenster gleichzeitig bleiben auf demselben Stand', async () => {
+  await A.fresh('2026-12-19T14:00:00');
+  const B = await Tab.open();
+  try {
+    await B.goto(BASE);
+    await B.js(`__qa.set(${ts('2026-12-19T14:00:00')});`);
+    await A.tap('#btn-main');
+    await sleep(400);
+    assert.equal(await B.txt('#btn-main-label'), 'Fertig', 'das andere Fenster zieht nach');
+    await B.js(`__qa.set(${ts('2026-12-19T14:15:00')});`);
+    await B.tap('#btn-main');
+    await sleep(400);
+    assert.equal(await A.txt('#btn-main-label'), 'Stillen starten');
+    assert.equal((await A.all('.row')).length, 1);
+    // Fenster A hat ein offenes Formular, während B etwas ändert: nichts geht verloren
+    await A.tap('#btn-diaper');
+    await B.tap('#btn-diaper');
+    await B.tap('#kind-S');
+    await A.tap('#kind-N');
+    const s = await A.store();
+    assert.equal(s.diapers.length, 2, 'beide Windeln sind gespeichert');
+    assert.equal(s.entries.length, 1);
+    assert.deepEqual(B.problems, []);
+  } finally {
+    await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${B.id}`).catch(() => {});
+  }
+});
+
+/* ---------- Darstellung ---------- */
+
+const RICH = () => state(
+  [
+    entry('r1', '2026-12-19T13:00:00', '2026-12-19T14:05:00', 'LR'),
+    entry('r2', '2026-12-19T00:26:00', '2026-12-19T00:48:00', 'L'),
+    entry('r3', '2026-12-18T11:52:00', '2026-12-18T12:10:00', 'R'),
+    entry('r4', '2026-12-18T08:00:00', '2026-12-18T08:20:00', ''),
+    entry('r5', '2026-11-30T23:10:00', '2026-11-30T23:59:00', 'LR')
+  ],
+  ['07:05', '08:40', '10:10', '11:45', '12:30', '13:20', '14:10', '14:50'].map((t, i) => diaper('w' + i, `2026-12-19T${t}:00`, ['N', 'S', 'NS'][i % 3]))
+    .concat([diaper('w9', '2026-12-18T22:22:00', 'NS')]),
+  { settings: { target: 240 } });
+
+// Breite, Höhe, Name, freigehaltene Ränder wie am echten Gerät (Statusleiste/Aussparung oben, Home-Balken unten, quer: seitlich)
+const SIZES = [
+  [320, 568, 'schmales iPhone', { top: 20 }],
+  [360, 740, 'Android', {}],
+  [375, 667, 'iPhone SE', { top: 20 }],
+  [375, 812, 'iPhone mini', { top: 50, bottom: 34 }],
+  [393, 852, 'iPhone Pro', { top: 59, bottom: 34 }],
+  [402, 874, 'iPhone 17', { top: 62, bottom: 34 }],
+  [430, 932, 'großes iPhone', { top: 59, bottom: 34 }],
+  [812, 375, 'iPhone mini quer', { left: 50, right: 50, bottom: 21 }],
+  [874, 402, 'iPhone 17 quer', { left: 62, right: 62, bottom: 21 }],
+  [667, 375, 'iPhone SE quer', {}]
+];
+
+const LAYOUT = `
+  const out = [];
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const name = (el) => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\\s+/).join('.') : '') + ' „' + el.textContent.trim().slice(0, 24) + '“';
+  const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  if (document.documentElement.scrollWidth > vw) out.push('Seite ist breiter als der Bildschirm: ' + document.documentElement.scrollWidth + ' > ' + vw);
+  const dlg = document.querySelector('dialog[open]');
+  const scope = dlg || document;
+  // freigehaltene Ränder des Geräts (Aussparung, Statusleiste, Home-Balken)
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  document.body.appendChild(probe);
+  const pcs = getComputedStyle(probe);
+  const safe = { t: parseFloat(pcs.paddingTop) || 0, r: parseFloat(pcs.paddingRight) || 0, b: parseFloat(pcs.paddingBottom) || 0, l: parseFloat(pcs.paddingLeft) || 0 };
+  probe.remove();
+  if (EXPECT && (safe.t !== EXPECT.top || safe.l !== EXPECT.left || safe.b !== EXPECT.bottom || safe.r !== EXPECT.right)) out.push('Ränder nicht nachgestellt: ' + JSON.stringify(safe));
+  window.scrollTo(0, 0);
+  for (const el of scope.querySelectorAll('button, select, input, label.as-button, h1, h2, .hero-big, .timer, .mini-value, #toast-text')) {
+    if (!vis(el) || el.classList.contains('visually-hidden')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > vh) continue;   // weiter unten in der Liste: kommt beim Rollen in den freien Bereich
+    if (r.left < safe.l - 0.5 || r.right > vw - safe.r + 0.5) out.push('liegt seitlich in der Aussparung: ' + name(el));
+    if (r.top < safe.t - 0.5) out.push('liegt oben unter Statusleiste/Aussparung: ' + name(el) + ' ' + Math.round(r.top) + ' < ' + safe.t);
+    // Fenster mit langem Inhalt rollen: dort zählt weiter unten, ob das unterste Element erreichbar ist
+    const sheet = dlg && dlg.querySelector('.sheet-inner');
+    const rolls = sheet && sheet.scrollHeight > sheet.clientHeight + 1;
+    const fixed = (dlg && !rolls) || el.closest('.bar') || el.closest('.toast');
+    if (fixed && r.bottom > vh - safe.b + 0.5) out.push('liegt unten im Bereich des Home-Balkens: ' + name(el) + ' ' + Math.round(r.bottom) + ' > ' + (vh - safe.b));
+  }
+  // nichts darf abgeschnitten sein
+  for (const el of scope.querySelectorAll('.c-time, .c-dur, .c-side, .c-gap, .cols span, .day-title, .day-count, .dchip, #btn-main-label, #btn-diaper, .kind, .chip, .primary, .secondary, .link, .hero-big, .timer, .mini-value, .sheet-head h2, input, select, #toast-text, #toast-undo')) {
+    if (!vis(el) || el.classList.contains('visually-hidden')) continue;
+    if (el.scrollWidth > el.clientWidth + 1) out.push('abgeschnitten: ' + name(el) + ' ' + el.scrollWidth + ' > ' + el.clientWidth);
+    const r = el.getBoundingClientRect();
+    if (r.left < -0.5 || r.right > vw + 0.5) out.push('ragt seitlich hinaus: ' + name(el));
+  }
+  // Tippflächen groß genug
+  for (const el of scope.querySelectorAll('button, select, input[type=date], input[type=time], label.as-button')) {
+    if (!vis(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.height < 44 || r.width < 44) out.push('Tippfläche zu klein: ' + name(el) + ' ' + Math.round(r.width) + '×' + Math.round(r.height));
+  }
+  // Die Kurzmeldung mit „Rückgängig“ darf nie dort erscheinen, wo ein Knopf liegt, der speichert oder löscht:
+  // sonst nähme ein zweiter Tipp auf dieselbe Stelle das Gespeicherte gleich wieder zurück.
+  {
+    const toast = document.getElementById('toast'), undo = document.getElementById('toast-undo');
+    const th = toast.hidden, uh = undo.hidden;
+    toast.hidden = false; undo.hidden = false;
+    const t = toast.getBoundingClientRect();
+    toast.hidden = th; undo.hidden = uh;
+    for (const el of document.querySelectorAll('#btn-main, #btn-diaper, #btn-discard, #edit-save, #edit-delete, .kind, #diaper-save, #diaper-delete')) {
+      if (!vis(el)) continue;
+      const b = el.getBoundingClientRect();
+      if (b.left < t.right && b.right > t.left && b.top < t.bottom + 8 && b.bottom > t.top - 8) out.push('Kurzmeldung erscheint über einem Knopf: ' + name(el) + ' (' + Math.round(b.top) + '–' + Math.round(b.bottom) + ', Meldung ' + Math.round(t.top) + '–' + Math.round(t.bottom) + ')');
+    }
+  }
+  if (dlg) {
+    const r = dlg.getBoundingClientRect();
+    if (r.top < -0.5 || r.bottom > vh + 0.5) out.push('Fenster passt nicht auf den Bildschirm: ' + Math.round(r.top) + ' bis ' + Math.round(r.bottom) + ' von ' + vh);
+    // Eintrag und Windel: „Abbrechen“ und der Speichern-Knopf sind ohne Rollen zu sehen (auch quer)
+    if (dlg.id !== 'dlg-settings' && !dlg.querySelector('.hint:not([hidden])')) {
+      for (const el of dlg.querySelectorAll('.sheet-head button, .primary, .kind')) {
+        if (!vis(el)) continue;
+        const b = el.getBoundingClientRect();
+        if (b.top < r.top - 0.5 || b.bottom > Math.min(vh, r.bottom) + 0.5) out.push('ohne Rollen nicht zu sehen: ' + name(el));
+      }
+    }
+    // die Knöpfe „Nass/Stuhl/Beides“ liegen nicht über den Knöpfen der unteren Leiste (Doppeltipp-Gefahr)
+    if (dlg.id === 'dlg-diaper') {
+      const barTop = Math.min(document.getElementById('btn-main').getBoundingClientRect().top, document.getElementById('btn-diaper').getBoundingClientRect().top);
+      for (const el of dlg.querySelectorAll('.kind')) {
+        const b = el.getBoundingClientRect();
+        if (vh > 480 && b.bottom > barTop + 0.5 && b.top < vh) out.push('liegt über der unteren Leiste: ' + name(el) + ' ' + Math.round(b.bottom) + ' > ' + Math.round(barTop));
+      }
+    }
+    const inner = dlg.querySelector('.sheet-inner');
+    if (inner.scrollWidth > inner.clientWidth + 1) out.push('Fenster-Inhalt zu breit');
+    // unterster Knopf muss erreichbar sein (zur Not durch Rollen im Fenster)
+    inner.scrollTop = inner.scrollHeight;
+    const last = [...inner.querySelectorAll('button, label.as-button, p')].filter(vis).pop();
+    if (last) { const lr = last.getBoundingClientRect(); if (lr.bottom > vh - safe.b + 0.5) out.push('unterstes Element nicht erreichbar: ' + name(last) + ' ' + Math.round(lr.bottom) + ' > ' + (vh - safe.b)); }
+    inner.scrollTop = 0;
+  } else {
+    const bar = document.querySelector('.bar').getBoundingClientRect();
+    const main = document.getElementById('btn-main').getBoundingClientRect();
+    const side = document.getElementById('btn-diaper').getBoundingClientRect();
+    if (Math.abs(main.top - side.top) > 0.5 || Math.abs(main.height - side.height) > 0.5) out.push('Knöpfe unten stehen schief');
+    if (main.right > side.left) out.push('Knöpfe unten überlappen');
+    if (bar.bottom > vh + 0.5 || bar.top < vh - 140) out.push('Leiste unten sitzt falsch: ' + Math.round(bar.top) + '–' + Math.round(bar.bottom));
+    const toast = document.getElementById('toast');
+    if (vis(toast)) {
+      const t = toast.getBoundingClientRect();
+      const gear = document.getElementById('btn-settings').getBoundingClientRect();
+      if (t.bottom > bar.top) out.push('Kurzmeldung liegt auf der Leiste');
+      if (t.left < 0 || t.right > vw || t.top < 0) out.push('Kurzmeldung ragt hinaus');
+      if (t.top < gear.bottom - 0.5) out.push('Kurzmeldung verdeckt die Einstellungen');
+      if (t.top > vh / 2) out.push('Kurzmeldung sitzt unten statt oben');
+    }
+    // letztes Listenelement lässt sich über die Leiste rollen
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    const lastEl = [...document.querySelectorAll('.app > section:last-of-type button, .app > section:last-of-type p')].filter(vis).pop();
+    if (lastEl) { const lr = lastEl.getBoundingClientRect(); if (lr.bottom > bar.top + 0.5) out.push('Listenende bleibt hinter der Leiste: ' + name(lastEl)); }
+    window.scrollTo(0, 0);
+  }
+  return out;`;
+
+test('Darstellung: nichts abgeschnitten, alles erreichbar (10 Bildschirmgrößen mit Geräterändern)', async () => {
+  const found = [];
+  const check = async (label) => { for (const m of await A.js(`const EXPECT = ${JSON.stringify(A.insets)};` + LAYOUT)) found.push(`${label}: ${m}`); };
+  try {
+    for (const [w, h, label, insets] of SIZES) {
+      await A.viewport(w, h, insets);
+      // leer
+      await A.fresh('2026-12-19T15:00:00');
+      await check(`${label}, leer`);
+      // gefüllt
+      await A.fresh('2026-12-19T15:00:00', RICH());
+      await check(`${label}, Verlauf`);
+      // Kurzmeldung mit Rückgängig
+      await A.tap('#btn-diaper');
+      await check(`${label}, Wickeln`);
+      await A.tap('#kind-NS');
+      await check(`${label}, Kurzmeldung`);
+      await A.tap('#toast-undo');
+      // Fenster
+      await A.tap('.dchip');
+      await check(`${label}, Windel ändern`);
+      await A.tap('#diaper-delete');
+      await check(`${label}, Windel löschen scharf`);
+      await A.tap('#diaper-cancel');
+      await A.tap('#btn-add');
+      await check(`${label}, Nachtragen`);
+      await A.fill('#edit-start', '');
+      await check(`${label}, Nachtragen mit Fehler`);
+      await A.tap('#edit-cancel');
+      await A.tap('.row');
+      await check(`${label}, Eintrag ändern`);
+      await A.tap('#edit-cancel');
+      await A.tap('#btn-settings');
+      await check(`${label}, Einstellungen`);
+      await A.tap('#set-close');
+      // laufende Uhr, über 2 Stunden und über 10 Stunden (breite Ziffern)
+      await A.tap('#btn-main');
+      await A.tap('#side-L');
+      await check(`${label}, Uhr läuft`);
+      await A.advance(2 * HOUR + 5 * MIN);
+      await check(`${label}, Uhr läuft lange`);
+      await A.tap('#btn-discard');
+      await check(`${label}, Verwerfen scharf`);
+      await A.advance(9 * HOUR);
+      await check(`${label}, Uhr zweistellig`);
+      await A.tap('#btn-adjust');
+      await check(`${label}, Beginn ändern`);
+      await A.tap('#edit-cancel');
+      // Fehlerbalken
+      await A.js(`document.getElementById('error-bar').textContent = 'Schutz ausgelöst: Dabei wären Einträge verschwunden. Es wurde nichts geändert.'; document.getElementById('error-bar').hidden = false;`);
+      await check(`${label}, Fehlermeldung`);
+    }
+  } finally {
+    await A.viewport(375, 812);
+  }
+  assert.deepEqual(found, []);
+});
+
+const CONTRAST = `
+  const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const parse = (s) => { const m = /rgba?\\(([^)]+)\\)/.exec(s); if (!m) return null; const p = m[1].split(/[ ,\\/]+/).filter(Boolean).map(Number); return { rgb: p.slice(0, 3), a: p.length > 3 ? p[3] : 1 }; };
+  const bgOf = (el) => { for (let n = el; n; n = n.parentElement) { const c = parse(getComputedStyle(n).backgroundColor); if (c && c.a > 0.99) return c.rgb; } return parse(getComputedStyle(document.documentElement).backgroundColor).rgb; };
+  const out = [];
+  const seen = new Set();
+  for (const el of document.querySelectorAll('.app *, .bar *, .toast *, dialog[open] *')) {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    const field = el.matches('input, select');
+    if (!own && !field) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden') continue;
+    const fg = parse(cs.color);
+    const bg = bgOf(el);
+    const l1 = lum(fg.rgb), l2 = lum(bg);
+    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    const size = parseFloat(cs.fontSize), bold = Number(cs.fontWeight) >= 600;
+    const need = size >= 24 || (bold && size >= 18.66) ? 3 : 4.5;
+    const key = (el.id || el.className || el.tagName) + cs.color + bg;
+    if (ratio < need && !seen.has(key)) { seen.add(key); out.push((el.id ? '#' + el.id : '.' + String(el.className).trim().split(/\\s+/).join('.')) + ' „' + (el.textContent || el.value).trim().slice(0, 20) + '“ ' + ratio.toFixed(2) + ' < ' + need); }
+  }
+  return out;`;
+
+test('Lesbarkeit: Kontrast hell und dunkel', async () => {
+  const found = [];
+  try {
+    for (const scheme of ['light', 'dark']) {
+      await A.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      const check = async (label) => { for (const m of await A.js(CONTRAST)) found.push(`${scheme}, ${label}: ${m}`); };
+      await A.fresh('2026-12-19T15:00:00');
+      await check('leer');
+      await A.fresh('2026-12-19T15:00:00', RICH());
+      await check('Verlauf');
+      await A.tap('#btn-diaper');
+      await check('Wickeln');
+      await A.fill('#diaper-time', '23:59');
+      await check('Wickeln für gestern');
+      await A.fill('#diaper-date', '2026-12-19');
+      await A.tap('#kind-N');
+      await check('Wickeln mit Fehler');
+      await A.tap('#diaper-cancel');
+      await A.tap('.dchip');
+      await A.tap('#diaper-delete');
+      await check('Windel ändern, Löschen scharf');
+      await A.tap('#diaper-cancel');
+      await A.tap('.row');
+      await check('Eintrag ändern');
+      await A.tap('#edit-cancel');
+      await A.tap('#btn-settings');
+      await A.js(`const p = document.getElementById('import-status'); p.textContent = 'Das ist keine Stillen-Sicherung.'; p.classList.add('error');`);
+      await check('Einstellungen');
+      await A.tap('#set-close');
+      await A.tap('#btn-main');
+      await A.tap('#side-R');
+      await A.advance(3 * HOUR);
+      await A.tap('#btn-discard');
+      await check('Uhr läuft');
+      await sleep(650);
+      await A.tap('#btn-discard');
+      await check('Kurzmeldung');
+      await A.js(`document.getElementById('error-bar').textContent = 'Der Speicher ist voll.'; document.getElementById('error-bar').hidden = false;`);
+      await check('Fehlermeldung');
+    }
+  } finally {
+    await A.send('Emulation.setEmulatedMedia', { features: [] });
+  }
+  assert.deepEqual(found, []);
+});
+
+test('Bedienhilfen: Namen, Beschriftungen, keine doppelten Kennungen', async () => {
+  await A.fresh('2026-12-19T15:00:00', RICH());
+  const found = await A.js(`
+    const out = [];
+    if (document.documentElement.lang !== 'de') out.push('Sprache fehlt');
+    const ids = {};
+    for (const el of document.querySelectorAll('[id]')) { ids[el.id] = (ids[el.id] || 0) + 1; }
+    for (const id in ids) if (ids[id] > 1) out.push('Kennung doppelt: ' + id);
+    for (const el of document.querySelectorAll('button')) {
+      const n = (el.getAttribute('aria-label') || el.textContent).trim();
+      if (!n) out.push('Knopf ohne Namen: ' + (el.id || el.className));
+      if (!el.getAttribute('type')) out.push('Knopf ohne type: ' + (el.id || el.className));
+    }
+    for (const el of document.querySelectorAll('input, select')) {
+      if (!document.querySelector('label[for="' + el.id + '"]')) out.push('Feld ohne Beschriftung: ' + el.id);
+    }
+    for (const el of document.querySelectorAll('dialog')) {
+      const ref = el.getAttribute('aria-labelledby');
+      if (!ref || !document.getElementById(ref)) out.push('Fenster ohne Titel: ' + el.id);
+    }
+    for (const el of document.querySelectorAll('img')) if (!el.hasAttribute('alt')) out.push('Bild ohne alt');
+    for (const el of document.querySelectorAll('[aria-labelledby]')) if (!document.getElementById(el.getAttribute('aria-labelledby'))) out.push('aria-labelledby zeigt ins Leere: ' + (el.id || el.className));
+    for (const el of document.querySelectorAll('label[for]')) if (!document.getElementById(el.getAttribute('for'))) out.push('label zeigt ins Leere: ' + el.getAttribute('for'));
+    return out;`);
+  assert.deepEqual(found, []);
+});
+
+test('Hinweis zum Home-Bildschirm nur am iPhone im Browser', async () => {
+  const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
+  try {
+    await A.send('Emulation.setUserAgentOverride', { userAgent: UA, platform: 'iPhone' });
+    await A.fresh('2026-12-19T15:00:00');
+    assert.equal(await A.shown('#install'), true);
+    assert.equal(await A.shown('#install-banner'), false);
+    const cover = await A.js(`const r = document.getElementById('install').getBoundingClientRect(); return r.top <= 0 && r.left <= 0 && r.right >= innerWidth && r.bottom >= innerHeight;`);
+    assert.equal(cover, true, 'deckt die ganze Seite zu');
+    const p = await A.locate('#btn-main');
+    assert.equal(p.ok, false, 'die App darunter ist nicht versehentlich bedienbar');
+    for (const m of await A.js(`const out = []; const i = document.querySelector('.install-inner'); if (document.getElementById('install').scrollWidth > innerWidth) out.push('zu breit'); return out;`)) assert.fail(m);
+    await A.tap('#install-continue');
+    assert.equal(await A.shown('#install'), false);
+    assert.equal(await A.shown('#install-banner'), true);
+    await A.reload();
+    assert.equal(await A.shown('#install'), false, 'bleibt in dieser Sitzung zu');
+    assert.equal(await A.shown('#install-banner'), true);
+    await A.tap('#install-banner');
+    assert.equal(await A.shown('#install'), true);
+    await A.tap('#install-continue');
+    await A.tap('#btn-main');
+    assert.ok((await A.store()).running, 'im Browser trotzdem benutzbar');
+    // als App vom Home-Bildschirm (so meldet es das iPhone): kein Hinweis
+    const { identifier } = await A.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `Object.defineProperty(Navigator.prototype, 'standalone', { get() { return true; } });`
+    });
+    try {
+      await A.fresh('2026-12-19T15:00:00');
+      assert.equal(await A.shown('#install'), false);
+      assert.equal(await A.shown('#install-banner'), false);
+    } finally {
+      await A.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    }
+  } finally {
+    await A.send('Emulation.setUserAgentOverride', { userAgent: '' });
+    await A.reload();
+  }
+});
+
+test('Viele Einträge: 4 Jahre Daten bleiben flott', async () => {
+  const entries = [], diapers = [];
+  const end = ts('2026-12-19T14:00:00');
+  for (let i = 0; i < 12000; i++) {
+    const s = end - i * 175 * MIN;
+    entries.push({ id: 'e' + i, start: s, end: s + (10 + (i % 25)) * MIN, side: ['L', 'R', 'LR', ''][i % 4] });
+    diapers.push({ id: 'd' + i, time: s + 40 * MIN, kind: ['N', 'S', 'NS'][i % 3] });
+  }
+  await A.fresh('2026-12-19T15:00:00', state(entries, diapers));
+  const size = (await A.raw()).length;
+  assert.ok(size < 2.5e6, 'Speicher bleibt klein genug: ' + size);
+  const t = await A.js(`const a = performance.now(); window.dispatchEvent(new Event('focus')); return performance.now() - a;`);
+  assert.ok(t < 400, 'Neu zeichnen dauert ' + Math.round(t) + ' ms');
+  assert.equal((await A.all('.day')).length, 7);
+  assert.equal(await A.shown('#btn-more'), true);
+  const t2 = await A.js(`const a = performance.now(); document.getElementById('btn-diaper').click(); document.getElementById('kind-N').click(); return performance.now() - a;`);
+  assert.ok(t2 < 800, 'Speichern dauert ' + Math.round(t2) + ' ms');
+  assert.equal((await A.store()).diapers.length, 12001);
+  await sleep(600);
+  await A.tap('#btn-more');
+  assert.equal((await A.all('.day')).length, 21);
+  await A.tap('#btn-settings');
+  assert.match(await A.txt('#info-count'), /^12000 Stillzeiten · 12001 Windeln seit /);
+  await A.tap('#set-close');
+});
+
+const swState = () => A.js(`
+  const reg = await navigator.serviceWorker.getRegistration();
+  if (!reg) return null;
+  return { installing: reg.installing ? reg.installing.state : null, waiting: reg.waiting ? reg.waiting.state : null,
+    active: reg.active ? reg.active.state : null, controlled: !!navigator.serviceWorker.controller,
+    caches: (await caches.keys()).filter((k) => k.startsWith('stillen-')).sort() };`);
+
+const waitSw = async (cond, what) => {
+  let last = null;
+  for (let i = 0; i < 80; i++) {
+    last = await swState();
+    if (last && cond(last)) return last;
+    await sleep(100);
+  }
+  throw new Error(what + ' – Stand: ' + JSON.stringify(last));
+};
+
+const settled = (n) => (x) => x.active === 'activated' && x.controlled && x.waiting === null && x.installing === null && x.caches.length === n;
+const askUpdate = () => A.js(`(await navigator.serviceWorker.getRegistration()).update().catch(() => {});`);
+// So, als käme die App aus dem Hintergrund nach vorn
+const show = () => A.js(`document.dispatchEvent(new Event('visibilitychange'));`);
+const comeBack = async () => { await A.js(`window.__alt = true; document.dispatchEvent(new Event('visibilitychange'));`); await sleep(120); await A.ready(); };
+const wipeWorker = () => A.js(`for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); for (const k of await caches.keys()) await caches.delete(k);`);
+
+test('Umstieg von der ersten Fassung (1.0): Seite und Daten bleiben heil', async () => {
+  const LEGACY = 'fec5c98';
+  let names;
+  try {
+    names = execFileSync('git', ['-C', ROOT, 'ls-tree', '--name-only', LEGACY, 'docs/'], { encoding: 'utf8' }).split('\n').filter(Boolean).map((n) => n.replace(/^docs\//, ''));
+  } catch (e) {
+    console.log('      (übersprungen: alte Fassung nicht im Verlauf gefunden)');
+    return;
+  }
+  const keep = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-neu-'));
+  fs.cpSync(site, keep, { recursive: true });
+  const fill = (from) => {
+    for (const n of fs.readdirSync(site)) fs.rmSync(path.join(site, n), { recursive: true, force: true });
+    if (from) fs.cpSync(from, site, { recursive: true });
+    else for (const n of names) fs.writeFileSync(path.join(site, n), execFileSync('git', ['-C', ROOT, 'show', `${LEGACY}:docs/${n}`]));
+  };
+  try {
+    // 1. Die alte App wie auf dem iPhone: installiert, mit Offline-Speicher und einem Eintrag
+    await wipeWorker();
+    fill(null);
+    await A.fresh('2026-12-19T14:00:00');
+    assert.equal(await A.js(`return !!document.getElementById('btn-diaper');`), false, 'das ist wirklich die alte Fassung');
+    await waitSw((x) => x.active === 'activated' && x.controlled && x.caches.length === 1 && x.caches[0].startsWith('stillen-1.0.0'), 'alte Fassung richtet sich nicht ein');
+    await A.tap('#btn-main');
+    await A.clock('2026-12-19T14:20:00');
+    await A.tap('#btn-main');
+    await A.clock('2026-12-19T16:00:00');
+    await A.tap('#btn-main');
+    await A.tap('#side-L');
+    let s = await A.store();
+    assert.equal(s.v, 1);
+    assert.equal(s.entries.length, 1);
+    assert.ok(s.running);
+
+    // 2. Die neue Fassung liegt auf dem Server; die alte App merkt es beim nächsten Nachsehen
+    fill(keep);
+    const newBuild = stamp(site, { check: true }).build;
+    await askUpdate();
+    const both = await waitSw(settled(2), 'neue Fassung wird nicht geladen');
+    assert.ok(both.caches.includes('stillen-' + newBuild));
+    // die offene alte Seite arbeitet unverändert weiter und bekommt weiter ihre alten Dateien
+    assert.equal(await A.js(`return (await (await fetch('app.js')).text()).includes("var VERSION = '1.0.0'");`), true, 'alte Seite bekommt alte Dateien');
+    assert.equal(await A.js(`return !!document.getElementById('btn-diaper');`), false);
+    await A.clock('2026-12-19T16:10:00');
+    await A.tap('#side-R');
+    s = await A.store();
+    assert.equal(s.v, 1);
+    assert.equal(s.running.side, 'LR', 'die alte Seite speichert weiter richtig');
+
+    // 3. Nächstes Öffnen: neue Fassung, alles ist noch da, die Uhr läuft weiter
+    await A.reload();
+    assert.equal(await A.shown('#error-bar'), false);
+    assert.equal(await A.txt('#btn-diaper'), 'Wickeln');
+    assert.equal(await A.txt('#btn-main-label'), 'Fertig');
+    assert.equal(await A.txt('#run-since'), '16:00');
+    assert.deepEqual([await A.pressed('#side-L'), await A.pressed('#side-R')], [true, true]);
+    assert.deepEqual(await A.all('.c-time'), ['14:00 – 14:20']);
+    await waitSw((x) => settled(1)(x) && x.caches[0] === 'stillen-' + newBuild, 'alter Offline-Speicher wird nicht aufgeräumt');
+    await A.tap('#btn-settings');
+    assert.equal(await A.txt('#info-version'), 'Version ' + newBuild);
+    await A.tap('#set-close');
+    const before = await A.store();
+    assert.equal(before.v, 1, 'der Speicher ist noch unberührt');
+    await A.tap('#btn-diaper');
+    await A.tap('#kind-N');
+    await A.clock('2026-12-19T16:25:00');
+    await A.tap('#btn-main');
+    s = await A.store();
+    assert.equal(s.v, 2);
+    assert.equal(s.entries.length, 2);
+    assert.deepEqual(s.entries[1], before.entries[0], 'der alte Eintrag ist unverändert');
+    assert.equal(s.entries[0].side, 'LR');
+    assert.equal(s.diapers.length, 1);
+    assert.deepEqual(await A.all('.c-gap'), ['2:00', '–']);
+  } finally {
+    fill(keep);
+    fs.rmSync(keep, { recursive: true, force: true });
+    await wipeWorker().catch(() => {});
+    await A.reload().catch(() => {});
+    A.problems.length = 0;
+  }
+});
+
+test('Update: neue Fassung kommt vollständig, die offene Seite bleibt heil, Einträge bleiben', async () => {
+  const appJs = path.join(site, 'app.js');
+  const original = fs.readFileSync(appJs, 'utf8');
+  const data = state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')], [diaper('d1', '2026-12-19T14:40:00', 'N')]);
+  const publish = (word) => {
+    fs.writeFileSync(appJs, original.split("'Stillen starten'").join(`'${word}'`));
+    return stamp(site).build;
+  };
+  try {
+    await A.fresh('2026-12-19T15:00:00', data);
+    const first = await waitSw(settled(1), 'Offline-Helfer wird nicht aktiv');
+    const oldBuild = stamp(site, { check: true }).build;
+    assert.deepEqual(first.caches, ['stillen-' + oldBuild]);
+
+    // neue Fassung auf dem Server: anderer Knopftext
+    const newBuild = publish('Stillen beginnen');
+    assert.notEqual(newBuild, oldBuild);
+    await askUpdate();
+    const both = await waitSw(settled(2), 'neue Fassung wird nicht geladen');
+    assert.deepEqual(both.caches, ['stillen-' + newBuild, 'stillen-' + oldBuild].sort(), 'beide Fassungen liegen vollständig bereit');
+    assert.equal(await A.txt('#btn-main-label'), 'Stillen starten', 'die offene App bleibt, wie sie ist');
+    assert.equal(await A.js(`return (await (await fetch('app.js')).text()).includes("'Stillen starten'");`), true, 'und bekommt weiter ihre eigenen Dateien');
+    await A.tap('#btn-diaper');
+    await A.tap('#kind-S');
+    assert.equal((await A.store()).diapers.length, 2, 'sie speichert weiter');
+
+    // mit offenem Fenster wird nicht neu geladen, und ein bloßer Fokus-Wechsel lädt auch nicht neu
+    await A.js(`window.dispatchEvent(new Event('focus'));`);
+    await sleep(300);
+    assert.equal(await A.txt('#btn-main-label'), 'Stillen starten');
+    await A.tap('#btn-settings');
+    await show();
+    await sleep(300);
+    assert.equal(await A.openDialog(), 'dlg-settings');
+    assert.equal(await A.txt('#info-version'), 'Version ' + oldBuild);
+    await A.tap('#set-close');
+
+    // App kommt das nächste Mal nach vorn: einmal neu laden, dann läuft die neue Fassung
+    await comeBack();
+    assert.equal(await A.txt('#btn-main-label'), 'Stillen beginnen');
+    assert.equal(await A.shown('#error-bar'), false);
+    assert.equal((await A.all('.row')).length, 1, 'Einträge sind noch da');
+    assert.deepEqual(await A.all('.dchip'), ['15:00 Stuhl', '14:40 nass']);
+    await waitSw((x) => settled(1)(x) && x.caches[0] === 'stillen-' + newBuild, 'alter Offline-Speicher bleibt liegen');
+    await A.tap('#btn-settings');
+    assert.equal(await A.txt('#info-version'), 'Version ' + newBuild);
+    await A.tap('#set-close');
+    await show();
+    await sleep(300);
+    assert.equal(await A.txt('#btn-main-label'), 'Stillen beginnen', 'kein zweites Neuladen');
+    assert.equal(await A.js('return !!window.__alt;'), false);
+
+    // Kaputte Lieferung: eine Datei passt nicht zu den Prüfsummen → wird nicht übernommen
+    const css = path.join(site, 'app.css');
+    const third = publish('Stillen anfangen');
+    const cssGood = fs.readFileSync(css, 'utf8');
+    fs.writeFileSync(css, cssGood + '\n/* unterwegs verändert */\n');
+    A.problems.length = 0;
+    await askUpdate();
+    await sleep(1500);
+    const now = await swState();
+    assert.equal(now.waiting, null, 'unvollständige Fassung wird nicht übernommen');
+    assert.equal(now.installing, null);
+    assert.deepEqual(now.caches, ['stillen-' + newBuild]);
+    await A.reload();
+    assert.equal(await A.txt('#btn-main-label'), 'Stillen beginnen', 'die bisherige Fassung läuft weiter');
+    assert.equal(await A.shown('#error-bar'), false);
+    A.problems.length = 0;
+    // Lieferung repariert: jetzt klappt es
+    fs.writeFileSync(css, cssGood);
+    await askUpdate();
+    await waitSw((x) => settled(2)(x) && x.caches.includes('stillen-' + third), 'reparierte Fassung wird nicht geladen');
+    await A.reload();
+    assert.equal(await A.txt('#btn-main-label'), 'Stillen anfangen');
+    assert.equal((await A.store()).entries.length, 1);
+    await waitSw((x) => settled(1)(x) && x.caches[0] === 'stillen-' + third, 'Aufräumen klappt nicht');
+  } finally {
+    // Ausgangszustand für die folgenden Tests
+    fs.writeFileSync(appJs, original);
+    stamp(site);
+    await wipeWorker().catch(() => {});
+    await A.reload().catch(() => {});
+    A.problems.length = 0;
+  }
+});
+
+test('Halb geladene App startet nicht mit einer Mischung', async () => {
+  const html = path.join(site, 'index.html');
+  const original = fs.readFileSync(html, 'utf8');
+  try {
+    await wipeWorker();
+    await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
+    const before = await A.raw();
+    // Seite einer anderen Fassung als die Programmteile – ohne Offline-Helfer, der das sonst abfängt
+    fs.writeFileSync(html, original.replace(/data-fassung="[^"]*"/, 'data-fassung="1.0.0-altaltalt"'));
+    await A.js(`for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+      for (const k of await caches.keys()) await caches.delete(k);
+      window.__alt = true; location.reload();`);
+    let msg = '';
+    for (let i = 0; i < 60; i++) {
+      await sleep(100);
+      msg = await A.js(`const b = document.getElementById('error-bar'); return !window.__alt && document.readyState === 'complete' && b && !b.hidden ? b.textContent : '';`).catch(() => '');
+      if (msg) break;
+    }
+    assert.match(msg, /nicht vollständig geladen/);
+    assert.equal(await A.js(`return sessionStorage.getItem('stillen.neu-laden');`), '2', 'hat es zweimal mit Neuladen versucht');
+    assert.equal(await A.raw(), before, 'der Speicher bleibt unberührt');
+    assert.equal(await A.js(`return (await navigator.serviceWorker.getRegistrations()).length;`), 0, 'kein Offline-Helfer aus einer Mischung');
+    A.problems.length = 0;
+    // wieder passend: beim nächsten Öffnen der App versucht sie es von selbst noch einmal
+    fs.writeFileSync(html, original);
+    await A.js(`window.__alt = true; document.dispatchEvent(new Event('visibilitychange'));`);
+    await sleep(120);
+    await A.ready();
+    assert.equal(await A.shown('#error-bar'), false);
+    assert.equal((await A.all('.row')).length, 1);
+    assert.equal(await A.js(`return sessionStorage.getItem('stillen.neu-laden');`), null);
+  } finally {
+    fs.writeFileSync(html, original);
+  }
+});
+
+test('Programm kommt nicht an: nach ein paar Sekunden steht da, was zu tun ist', async () => {
+  const file = path.join(site, 'app.js'), away = file + '.weg';
+  try {
+    await wipeWorker();
+    await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
+    assert.equal(await A.shown('#load-note'), false, 'im Normalfall nie zu sehen');
+    assert.equal(await A.js(`return getComputedStyle(document.getElementById('load-note')).display;`), 'none');
+    const before = await A.raw();
+    // app.js fehlt (kein Netz, Offline-Speicher weg)
+    fs.renameSync(file, away);
+    await A.js(`for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+      for (const k of await caches.keys()) await caches.delete(k);
+      window.__alt = true; location.reload();`);
+    await sleep(1500);
+    assert.equal(await A.js(`return (window.__alt ? 'alt' : document.readyState) + '|' + getComputedStyle(document.getElementById('load-note')).visibility;`), 'complete|hidden',
+      'nicht sofort – sonst blitzte der Hinweis bei jedem Start auf');
+    await sleep(3200);
+    assert.equal(await A.shown('#load-note'), true, 'nach 4 Sekunden sichtbar');
+    assert.equal(await A.txt('#load-note'), 'Die App lädt gerade nicht. Bitte das Internet prüfen und noch einmal öffnen. Die Einträge bleiben erhalten.');
+    const box = await A.js(`const r = document.getElementById('load-note').getBoundingClientRect(); const a = document.querySelector('#load-note a');
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, vw: innerWidth, href: a.href, linkH: a.getBoundingClientRect().height };`);
+    assert.ok(box.top >= 0 && box.left >= 0 && box.right <= box.vw && box.bottom < 300, JSON.stringify(box));
+    assert.equal(box.href, BASE);
+    assert.equal(await A.raw(), before, 'der Speicher bleibt unberührt');
+    A.problems.length = 0;
+    // Netz wieder da: der Link lädt die App neu
+    fs.renameSync(away, file);
+    const link = await A.locate('#load-note a');
+    await A.js('window.__alt = true;');
+    await A.rawTap(link.x, link.y);
+    await sleep(150);
+    await A.ready();
+    assert.equal(await A.shown('#load-note'), false);
+    assert.equal((await A.all('.row')).length, 1);
+  } finally {
+    if (fs.existsSync(away)) fs.renameSync(away, file);
+  }
+});
+
+test('Offline: App startet ohne Netz, auch nachdem der Offline-Speicher gelöscht wurde', async () => {
+  await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
+  const controlled = await A.js(`
+    await navigator.serviceWorker.ready;
+    for (let i = 0; i < 60 && !navigator.serviceWorker.controller; i++) await new Promise((r) => setTimeout(r, 100));
+    return !!navigator.serviceWorker.controller;`);
+  assert.equal(controlled, true);
+  // eine andere App auf derselben Adresse löscht alle Offline-Speicher
+  await A.js(`for (const k of await caches.keys()) await caches.delete(k);`);
+  await A.reload();
+  assert.equal((await A.all('.row')).length, 1);
+  const refilled = await A.js(`
+    for (let i = 0; i < 50; i++) {
+      const keys = await caches.keys();
+      if (keys.length) { const n = (await (await caches.open(keys[0])).keys()).map((r) => new URL(r.url).pathname.split('/').pop()); if (['index.html', 'app.css', 'logic.js', 'app.js'].every((f) => n.includes(f))) return true; }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return false;`);
+  assert.equal(refilled, true, 'füllt sich beim nächsten Öffnen von selbst wieder');
+  // Server weg
+  server.kill();
+  await sleep(300);
+  await A.reload();
+  assert.equal(await A.txt('#idle-detail'), 'Heute 14:05 – 14:30 · 25 Min · Links');
+  await A.tap('#btn-main');
+  await A.tap('#btn-diaper');
+  await A.tap('#kind-N');
+  const s = await A.store();
+  assert.ok(s.running);
+  assert.equal(s.diapers.length, 1);
+  const styled = await A.js(`return getComputedStyle(document.querySelector('.main-btn')).borderRadius;`);
+  assert.equal(styled, '18px', 'auch das Aussehen kommt aus dem Offline-Speicher');
+  A.problems = A.problems.filter((p) => !/Failed to load resource|ERR_CONNECTION_REFUSED|sw\.js/.test(p));
+});
+
+/* ---------- Start ---------- */
+
+async function waitFor(url, what) {
+  for (let i = 0; i < 100; i++) {
+    try { const r = await fetch(url); if (r.ok) return; } catch (e) { /* noch nicht da */ }
+    await sleep(100);
+  }
+  throw new Error(what + ' startet nicht');
+}
+
+async function main() {
+  if (!fs.existsSync(CHROME)) {
+    console.log('Google Chrome fehlt – Browser-Test übersprungen.');
+    process.exit(0);
+  }
+  site = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-seite-'));
+  fs.cpSync(path.join(ROOT, 'docs'), site, { recursive: true });
+  stamp(site);
+  server = spawn(process.execPath, [path.join(HERE, 'server.mjs'), site, String(WEB_PORT), '/stillen/'], { stdio: 'ignore' });
+  profile = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-chrome-'));
+  chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profile}`, '--no-first-run',
+    '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', '--window-size=375,812', 'about:blank'], { stdio: 'ignore' });
+  let failed = 0, ran = 0;
+  try {
+    await waitFor(BASE, 'Testserver');
+    await waitFor(`http://127.0.0.1:${CDP_PORT}/json/version`, 'Chrome');
+    A = await Tab.open();
+    await A.goto(BASE);
+    for (const t of tests) {
+      if (FILTER.length && !FILTER.some((f) => t.name.toLowerCase().includes(f.toLowerCase()))) continue;
+      ran++;
+      const started = Date.now();
+      A.problems.length = 0;
+      try {
+        await t.fn();
+        assert.deepEqual(A.problems, [], 'Fehler in der Seite');
+        console.log(`ok    ${t.name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+      } catch (e) {
+        failed++;
+        const shot = await A.shot(t.name);
+        const where = String(e.stack || '').split('\n').filter((l) => l.includes('test-e2e.mjs')).map((l) => l.trim().replace(/^.*test-e2e\.mjs:(\d+):\d+\)?$/, 'Zeile $1')).slice(0, 2).join(', ');
+        console.log(`FEHLER ${t.name}\n      ${String(e.message).split('\n').join('\n      ')}\n      ${where}\n      Bild: ${shot}`);
+        // sauberer Zustand für den nächsten Test
+        await A.js(`document.querySelectorAll('dialog[open]').forEach((d) => d.close());`).catch(() => {});
+        await A.send('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
+        await A.send('Emulation.setUserAgentOverride', { userAgent: '' }).catch(() => {});
+        await A.viewport(375, 812).catch(() => {});
+        await sleep(600);
+      }
+    }
+  } finally {
+    try { chrome.kill(); } catch (e) { /* schon zu */ }
+    try { server.kill(); } catch (e) { /* schon zu */ }
+    await sleep(300);
+    try { fs.rmSync(profile, { recursive: true, force: true }); } catch (e) { /* egal */ }
+    try { fs.rmSync(site, { recursive: true, force: true }); } catch (e) { /* egal */ }
+  }
+  console.log(`${ran - failed} bestanden, ${failed} fehlgeschlagen`);
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((e) => {
+  console.error(e);
+  try { chrome && chrome.kill(); } catch (x) { /* egal */ }
+  try { server && server.kill(); } catch (x) { /* egal */ }
+  process.exit(1);
+});

@@ -30,7 +30,7 @@ http.createServer((req, res) => {
   let p;
   try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { res.writeHead(400); return res.end(); }
   if (prefix !== '/') {
-    if (p === prefix.slice(0, -1)) { res.writeHead(301, { Location: prefix }); return res.end(); }
+    if (p === prefix.slice(0, -1) || p === '/') { res.writeHead(302, { Location: prefix }); return res.end(); }
     if (!p.startsWith(prefix)) { res.writeHead(404, HEADERS); return res.end('Nicht gefunden'); }
     p = '/' + p.slice(prefix.length);
   }

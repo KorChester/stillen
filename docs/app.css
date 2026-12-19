@@ -7,12 +7,21 @@
   --accent: #b5533d;
   --accent-ink: #ffffff;
   --accent-soft: #f7e6df;
+  --link: #9c4230;
   --danger: #b3261e;
   --danger-bg: #b3261e;
   --toast-bg: #2a2220;
   --toast-ink: #ffffff;
   --toast-accent: #f3a58f;
-  --backdrop: rgba(30, 18, 14, 0.42);
+  --toast-edge: transparent;
+  --chip-edge: rgba(120, 60, 40, 0.16);
+  --fassung: "1.1.0-6508c105";
+  --side-l: max(16px, env(safe-area-inset-left));
+  --side-r: max(16px, env(safe-area-inset-right));
+  /* Fenster von unten: höchstens 560 px breit und mittig. Der Abstand zur Aussparung (Handy quer)
+     zählt nur, soweit das Fenster dort überhaupt hineinreicht. */
+  --sheet-l: max(20px, calc(env(safe-area-inset-left) - max(0px, (100vw - 560px) / 2)));
+  --sheet-r: max(20px, calc(env(safe-area-inset-right) - max(0px, (100vw - 560px) / 2)));
   color-scheme: light dark;
 }
 
@@ -26,12 +35,14 @@
     --accent: #cf6e55;
     --accent-ink: #1b0f0b;
     --accent-soft: #2f1e19;
+    --link: #d9785f;
     --danger: #f08a80;
     --danger-bg: #8c1d18;
-    --toast-bg: #2e2826;
+    --toast-bg: #3d3432;
     --toast-ink: #f2ebe7;
     --toast-accent: #f3a58f;
-    --backdrop: rgba(0, 0, 0, 0.6);
+    --toast-edge: rgba(255, 255, 255, 0.16);
+    --chip-edge: rgba(255, 255, 255, 0.18);
   }
 }
 
@@ -42,6 +53,7 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   background: var(--bg);
+  overscroll-behavior-y: none;
 }
 
 body {
@@ -68,6 +80,9 @@ button {
   background: none;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   touch-action: manipulation;
 }
 label { -webkit-tap-highlight-color: transparent; }
@@ -80,9 +95,9 @@ svg .fill { fill: currentColor; stroke: none; }
 /* ---------- Seite ---------- */
 
 .app {
-  max-width: 560px;
+  max-width: calc(528px + var(--side-l) + var(--side-r));
   margin: 0 auto;
-  padding: calc(env(safe-area-inset-top) + 6px) 16px calc(env(safe-area-inset-bottom) + 112px);
+  padding: calc(env(safe-area-inset-top) + 6px) var(--side-r) calc(env(safe-area-inset-bottom) + 112px) var(--side-l);
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -129,6 +144,22 @@ svg .fill { fill: currentColor; stroke: none; }
   font-weight: 500;
 }
 
+/* Steht fest in der Seite und erscheint nur, wenn das Programm nach 4 Sekunden noch nicht läuft
+   (app.js blendet den Hinweis beim Start sofort aus). Ohne ihn stünden dann nur tote Knöpfe da. */
+.load-note {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  top: calc(env(safe-area-inset-top) + 62px);
+  z-index: 25;
+  max-width: 536px;
+  margin: 0 auto;
+  visibility: hidden;
+  animation: load-note 0s linear 4s forwards;
+}
+.load-note a { color: inherit; font-weight: 700; text-decoration: underline; }
+@keyframes load-note { to { visibility: visible; } }
+
 .card {
   background: var(--card);
   border: 1px solid var(--line);
@@ -152,7 +183,7 @@ svg .fill { fill: currentColor; stroke: none; }
 .hero.is-empty .hero-big { font-size: 28px; }
 .hero-detail { margin-top: 8px; font-size: 16px; font-variant-numeric: tabular-nums; }
 .hero-detail.muted { font-size: 15px; color: var(--muted); }
-.hero-next { margin-top: 10px; font-size: 15px; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.hero-next { margin-top: 10px; font-size: 15px; font-weight: 600; color: var(--link); font-variant-numeric: tabular-nums; }
 
 .timer {
   margin: 8px 0 18px;
@@ -175,7 +206,7 @@ svg .fill { fill: currentColor; stroke: none; }
   font-size: 16px;
   font-weight: 600;
 }
-.hero.is-running .chip { border-color: transparent; }
+.hero.is-running .chip { border-color: var(--chip-edge); }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 
 #run-gap { margin-top: 14px; }
@@ -184,15 +215,30 @@ svg .fill { fill: currentColor; stroke: none; }
 .link {
   min-height: 44px;
   padding: 0 4px;
-  color: var(--accent);
+  color: var(--link);
   font-weight: 600;
 }
-.link.inline { min-height: 0; margin: -8px 0 -8px 6px; padding: 8px 6px; font-size: 15px; }
+.link.inline { min-height: 0; margin: -13px 0 -13px 2px; padding: 13px 8px; font-size: 15px; }
 .link.danger { color: var(--danger); }
 .link.with-icon { display: inline-flex; align-items: center; gap: 4px; margin-right: -4px; }
 #btn-discard { margin-top: 10px; padding: 0; font-size: 15px; }
 
 .armed { padding: 0 16px !important; border-radius: 12px; background: var(--danger-bg); color: #fff !important; }
+
+/* ---------- Letzte Windel ---------- */
+
+.mini {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  margin-top: 10px;
+  padding: 14px 20px;
+  border-radius: 18px;
+}
+.mini-label { font-size: 15px; font-weight: 500; color: var(--muted); }
+.mini-value { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* ---------- Verlauf ---------- */
 
@@ -237,6 +283,22 @@ svg .fill { fill: currentColor; stroke: none; }
 .c-side { text-align: center; color: var(--muted); white-space: nowrap; }
 .c-gap { color: var(--muted); }
 
+.day-diapers { padding: 12px 16px 14px; }
+.row + .day-diapers { border-top: 1px solid var(--line); }
+.dd-summary { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dd-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.dchip {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dchip:active { background: var(--line); }
+
 .list-empty { padding: 14px 4px; color: var(--muted); font-size: 16px; }
 
 .more { margin-top: 16px; }
@@ -251,7 +313,7 @@ svg .fill { fill: currentColor; stroke: none; }
   font-size: 14px;
   color: var(--muted);
 }
-.backup-line .link { min-height: 36px; font-size: 14px; }
+.backup-line .link { min-height: 44px; padding: 0 8px; font-size: 14px; }
 
 /* ---------- Leiste unten ---------- */
 
@@ -261,19 +323,20 @@ svg .fill { fill: currentColor; stroke: none; }
   right: 0;
   bottom: 0;
   z-index: 10;
-  padding: 10px 16px calc(env(safe-area-inset-bottom) + 10px);
+  padding: 10px var(--side-r) calc(env(safe-area-inset-bottom) + 10px) var(--side-l);
   background: var(--bg);
   border-top: 1px solid var(--line);
 }
+.bar-inner { display: flex; gap: 10px; max-width: 528px; margin: 0 auto; }
 .main-btn {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  width: 100%;
-  max-width: 528px;
+  min-width: 0;
   min-height: 60px;
-  margin: 0 auto;
+  padding: 0 12px;
   border-radius: 18px;
   background: var(--accent);
   color: var(--accent-ink);
@@ -284,15 +347,31 @@ svg .fill { fill: currentColor; stroke: none; }
   -webkit-touch-callout: none;
 }
 .main-btn:active { filter: brightness(0.92); }
-.main-btn .ic { display: inline-flex; }
+.main-btn .ic { display: inline-flex; flex: none; }
+#btn-main-label { white-space: nowrap; }
+.side-btn {
+  flex: none;
+  min-width: 104px;
+  min-height: 60px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+  font-size: 17px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.side-btn:active { background: var(--line); }
 
-/* ---------- Kurzmeldung ---------- */
+/* ---------- Kurzmeldung ----------
+   Oben, unter der Titelzeile. Unten läge „Rückgängig“ genau dort, wo eben noch „Speichern“ oder
+   „Beides“ war – ein zweiter Tipp nähme das Gespeicherte dann gleich wieder zurück. */
 
 .toast {
   position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: calc(env(safe-area-inset-bottom) + 94px);
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  top: calc(env(safe-area-inset-top) + 62px);
   z-index: 20;
   display: flex;
   align-items: center;
@@ -303,12 +382,13 @@ svg .fill { fill: currentColor; stroke: none; }
   margin: 0 auto;
   padding: 6px 8px 6px 16px;
   border-radius: 14px;
+  border: 1px solid var(--toast-edge);
   background: var(--toast-bg);
   color: var(--toast-ink);
   font-size: 15px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
 }
-#toast-undo { min-height: 40px; padding: 0 10px; color: var(--toast-accent); font-weight: 700; }
+#toast-undo { min-height: 44px; padding: 0 10px; color: var(--toast-accent); font-weight: 700; }
 
 /* ---------- Anleitung Home-Bildschirm ---------- */
 
@@ -317,7 +397,7 @@ svg .fill { fill: currentColor; stroke: none; }
   inset: 0;
   z-index: 30;
   overflow-y: auto;
-  padding: calc(env(safe-area-inset-top) + 32px) 24px calc(env(safe-area-inset-bottom) + 32px);
+  padding: calc(env(safe-area-inset-top) + 32px) max(24px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 32px) max(24px, env(safe-area-inset-left));
   background: var(--bg);
   -webkit-user-select: none;
   user-select: none;
@@ -327,7 +407,7 @@ svg .fill { fill: currentColor; stroke: none; }
 .install h2 { font-size: 26px; font-weight: 700; line-height: 1.2; }
 .steps { display: grid; gap: 12px; padding-left: 1.3em; }
 .steps li { padding-left: 4px; }
-.share { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.share { color: var(--link); font-weight: 600; white-space: nowrap; }
 .share svg { margin-right: 3px; vertical-align: -3px; }
 .install-note { font-size: 14px; color: var(--muted); }
 
@@ -346,14 +426,17 @@ dialog.sheet {
   color: var(--text);
 }
 dialog.sheet[open] { display: flex; flex-direction: column; }
-dialog.sheet::backdrop { background: var(--backdrop); }
+dialog.sheet::backdrop { background: rgba(30, 18, 14, 0.42); }
+@media (prefers-color-scheme: dark) {
+  dialog.sheet::backdrop { background: rgba(0, 0, 0, 0.6); }
+}
 
 .sheet-inner {
   display: flex;
   flex-direction: column;
   gap: 16px;
   min-height: 0;
-  padding: 18px 20px calc(env(safe-area-inset-bottom) + 20px);
+  padding: 18px var(--sheet-r) calc(env(safe-area-inset-bottom) + 20px) var(--sheet-l);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -390,7 +473,22 @@ select {
   background-size: 16px;
 }
 
+.kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.kind {
+  min-height: 64px;
+  padding: 0 4px;
+  border: 1.5px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+  font-size: 18px;
+  font-weight: 650;
+}
+.kind:active { filter: brightness(0.94); }
+.kind[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+
 .preview { min-height: 1.4em; font-size: 15px; color: var(--muted); }
+#diaper-note { min-height: 2.8em; }
+#dlg-diaper[data-mode="entry"] #diaper-note { min-height: 1.4em; }
 .preview.error { color: var(--danger); font-weight: 500; }
 
 .hint {
@@ -452,9 +550,43 @@ select {
 
 .noscript { padding: 24px; text-align: center; }
 
-@media (max-width: 350px) {
-  .app { padding-left: 12px; padding-right: 12px; }
-  .row, .cols { padding: 0 12px; column-gap: 6px; font-size: 15px; }
+@media (max-width: 374px) {
+  :root {
+    --side-l: max(12px, env(safe-area-inset-left));
+    --side-r: max(12px, env(safe-area-inset-right));
+  }
+  .cols, .row { grid-template-columns: minmax(0, 1fr) 4.2rem 2.2rem 3.1rem; column-gap: 6px; }
+  .row, .cols { padding: 0 12px; }
+  .cols { font-size: 12px; }
+  .row { font-size: 15px; }
+  .hero { padding-left: 16px; padding-right: 16px; }
   .timer { font-size: 58px; }
   .hero-big { font-size: 34px; }
+  .mini { padding-left: 16px; padding-right: 16px; }
+  .day-diapers { padding-left: 12px; padding-right: 12px; }
+  .main-btn { gap: 8px; font-size: 17px; }
+  .side-btn { min-width: 92px; padding: 0 12px; }
+  .kind { font-size: 17px; }
+}
+
+/* Handy quer: wenig Höhe. Felder nebeneinander, damit „Speichern“ ohne Rollen zu sehen ist. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .sheet-inner {
+    gap: 10px;
+    padding-top: 12px;
+    padding-bottom: calc(env(safe-area-inset-bottom) + 12px);
+  }
+  #edit-form, #diaper-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px 16px;
+    align-items: end;
+  }
+  #edit-form > .sheet-head, #edit-form > .hint, #edit-form > .primary, #edit-form > .link,
+  #diaper-form > .sheet-head, #diaper-form > .primary, #diaper-form > .link { grid-column: 1 / -1; }
+  #edit-form > .link, #diaper-form > .link { justify-self: center; }
+  input[type="date"], input[type="time"], select { min-height: 44px; padding-top: 8px; padding-bottom: 8px; }
+  .kind { min-height: 44px; }
+  .primary { min-height: 46px; }
+  #diaper-note { min-height: 1.4em; }
 }

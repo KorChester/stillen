@@ -3,7 +3,6 @@
   "short_name": "Stillen",
   "description": "Stillzeiten einfach notieren",
   "lang": "de",
-  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

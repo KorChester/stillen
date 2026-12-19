@@ -3,20 +3,75 @@
   'use strict';
 
   var L = window.StillenLogic;
-  var VERSION = '1.0.0';
+  var VERSION = '1.1.0';
+  var BUILD = '1.1.0-6508c105';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
+  var RELOAD_KEY = 'stillen.neu-laden';
+
+  function $(id) { return document.getElementById(id); }
+
+  // Das Programm läuft: der Hinweis „Die App lädt gerade nicht“ wird nicht gebraucht.
+  if ($('load-note')) $('load-note').hidden = true;
+
+  // Passen Seite, Aussehen und beide Programmteile zur selben Fassung?
+  // Wenn nicht (halb geladen, Update mitten im Laden), bis zu zweimal neu laden statt mit einer Mischung zu arbeiten.
+  function sameBuild() {
+    var css = '';
+    try { css = getComputedStyle(document.documentElement).getPropertyValue('--fassung').replace(/["'\s]/g, ''); } catch (e) { css = ''; }
+    return !!L && !!BUILD && L.BUILD === BUILD && css === BUILD &&
+      document.documentElement.getAttribute('data-fassung') === BUILD;
+  }
+
+  if (!sameBuild()) {
+    var tries = 2;
+    try { tries = Number(window.sessionStorage.getItem(RELOAD_KEY) || 0); } catch (e) { tries = 2; }
+    if (tries < 2) {
+      try {
+        window.sessionStorage.setItem(RELOAD_KEY, String(tries + 1));
+        window.location.reload();
+        return;
+      } catch (e) { /* dann eben die Meldung */ }
+    }
+    var missing = $('error-bar');
+    if (missing) {
+      missing.textContent = 'Die App wurde nicht vollständig geladen. Bitte schließen und gleich noch einmal öffnen. Die Einträge bleiben erhalten.';
+      missing.hidden = false;
+    }
+    // Kommt die App das nächste Mal nach vorn (oder tippt jemand auf die Meldung), von selbst neu versuchen
+    var retry = function () {
+      if (document.hidden) return;
+      try { window.sessionStorage.removeItem(RELOAD_KEY); } catch (e) { /* egal */ }
+      window.location.reload();
+    };
+    document.addEventListener('visibilitychange', retry);
+    if (missing) missing.addEventListener('click', retry);
+    return;
+  }
+  try { window.sessionStorage.removeItem(RELOAD_KEY); } catch (e) { /* egal */ }
 
   var store = null;
   var db = L.emptyDb();
   var daysShown = DAYS_STEP;
   var lastDayKey = '';
-  var guardUntil = 0;
   var toastTimer = 0;
   var toastUndo = null;
-  var edit = null;
-  var persistAsked = false;
+  var toastUntil = 0;     // Uhrzeit, ab der sie nicht mehr gilt (falls das Handy zwischendurch schlief)
+  var edit = null;   // offenes Fenster „Eintrag ändern / Nachtragen / Beginn ändern“
+  var dia = null;    // offenes Fenster „Wickeln / Windel ändern“
 
-  function $(id) { return document.getElementById(id); }
+  // Tipp-Schutz gegen Doppeltipps. Gemessen mit einer Uhr, die nie zurückspringt (auch wenn jemand die Uhrzeit verstellt).
+  // Öffnet oder schließt ein Tipp ein Fenster (oder rutscht die Liste), liegt unter dem Finger plötzlich etwas
+  // anderes. Deshalb zählt ein zweiter Tipp auf fast dieselbe Stelle kurz nicht. Ein Tipp an einer anderen Stelle
+  // ist Absicht und zählt sofort.
+  var guardUntil = 0;                      // Hauptknopf: kurz nach Start/Stopp kein zweiter Tipp
+  var lastTap = { x: -9999, y: -9999, known: true };   // wo zuletzt getippt wurde
+  var spot = null;                         // geschützte Stelle: { x, y, until }
+  var SPOT = 32;                           // Umkreis in Pixeln (gut eine Fingerkuppe)
+  var SPOT_MS = 600;
+
+  function ticks() {
+    return window.performance && performance.now ? performance.now() : Date.now();
+  }
 
   function setText(el, text) {
     if (el && el.textContent !== text) el.textContent = text;
@@ -36,6 +91,20 @@
     if (cls) n.className = cls;
     if (text !== undefined) n.textContent = text;
     return n;
+  }
+
+  // Die Stelle des letzten Tipps kurz schützen (nach allem, was unter dem Finger etwas anderes erscheinen lässt)
+  function guardSpot() {
+    var now = ticks();
+    spot = { x: lastTap.x, y: lastTap.y, known: lastTap.known, until: now + SPOT_MS, max: now + 2 * SPOT_MS };
+  }
+
+  // false, wenn derselbe Knopf gerade eben schon getippt wurde (Doppeltipp)
+  function fresh(node) {
+    var now = ticks();
+    if (node._tapAt !== undefined && now - node._tapAt < 350) return false;
+    node._tapAt = now;
+    return true;
   }
 
   /* ---------- Speicher ---------- */
@@ -72,22 +141,22 @@
       showError('Speichern ist auf diesem Gerät gerade nicht möglich.');
       return undefined;
     }
-    var fresh = L.load(store).db;
-    var result = fn(fresh);
+    var next = L.load(store).db;
+    var result = fn(next);
     if (!result) {
       db = L.load(store).db;
       renderAll();
       return false;
     }
     try {
-      L.save(store, fresh, opts);
+      L.save(store, next, opts);
     } catch (e) {
       showError(errorText(e));
       db = L.load(store).db;
       renderAll();
       return undefined;
     }
-    db = fresh;
+    db = next;
     clearError();
     renderAll();
     askPersist();
@@ -95,17 +164,26 @@
   }
 
   function refresh() {
+    if (toastUntil && Date.now() >= toastUntil) hideToast();   // war das Handy zwischendurch gesperrt, gilt „Rückgängig“ nicht mehr
     if (store) db = L.load(store).db;
     renderAll();
+    if (db.entries.length || db.diapers.length) askPersist();
   }
 
+  // Bittet das Gerät, den Speicher dauerhaft zu schützen. iOS sagt beim ersten Mal oft noch nein,
+  // deshalb in der Home-Bildschirm-App ab und zu wieder fragen.
+  var persistOk = false, persistTries = 0, persistAt = -1e9;
   function askPersist() {
-    if (persistAsked) return;
-    persistAsked = true;
+    if (persistOk) return;
+    var now = ticks();
+    if (persistTries >= (isStandalone() ? 30 : 1) || now - persistAt < 20000) return;
+    persistAt = now;
+    persistTries++;
     try {
-      if (navigator.storage && navigator.storage.persist) {
+      if (navigator.storage && navigator.storage.persist && navigator.storage.persisted) {
         navigator.storage.persisted().then(function (p) {
-          if (!p) return navigator.storage.persist();
+          if (p) { persistOk = true; return null; }
+          return navigator.storage.persist().then(function (granted) { if (granted) persistOk = true; });
         }).catch(function () {});
       }
     } catch (e) { /* nicht schlimm */ }
@@ -116,6 +194,7 @@
   function renderAll() {
     var now = Date.now();
     renderHero(now);
+    renderDiaperCard(now);
     renderList(now);
   }
 
@@ -149,8 +228,9 @@
     var info = L.heroInfo(db, now);
     hero.classList.toggle('is-empty', !info);
     if (!info) {
-      setText($('idle-label'), 'Willkommen');
-      setText($('idle-big'), 'Noch keine Einträge');
+      var onlyDiapers = db.diapers.length > 0;
+      setText($('idle-label'), onlyDiapers ? 'Stillen' : 'Willkommen');
+      setText($('idle-big'), onlyDiapers ? 'Noch kein Eintrag' : 'Noch keine Einträge');
       setText($('idle-detail'), 'Tippe unten auf „Stillen starten“, sobald du anlegst.');
       show($('idle-next'), false);
       return;
@@ -168,29 +248,39 @@
     show($('idle-next'), !!info.next);
   }
 
+  function renderDiaperCard(now) {
+    var last = db.diapers.length ? db.diapers[0] : null;
+    show($('diaper-card'), !!last);
+    if (last) setText($('diaper-last'), L.lastText(last.time, now) + ' · ' + L.kindText(last.kind));
+  }
+
   function renderList(now) {
     lastDayKey = L.dateValue(now);
-    var res = L.groupDays(db.entries, now, daysShown);
+    var res = L.groupDays(db.entries, db.diapers, now, daysShown);
     var frag = document.createDocumentFragment();
 
     if (!res.groups.length) {
       frag.appendChild(el('p', 'list-empty', 'Hier erscheinen die Einträge. Frühere Zeiten kannst du über „Nachtragen“ eintragen.'));
     } else {
-      var cols = el('div', 'cols');
-      cols.setAttribute('aria-hidden', 'true');
-      cols.appendChild(el('span', '', 'Zeit'));
-      cols.appendChild(el('span', '', 'Dauer'));
-      cols.appendChild(el('span', '', 'Seite'));
-      cols.appendChild(el('span', '', 'Abstand'));
-      frag.appendChild(cols);
+      var anyRows = res.groups.some(function (g) { return g.rows.length > 0; });
+      if (anyRows) {
+        var cols = el('div', 'cols');
+        cols.setAttribute('aria-hidden', 'true');
+        cols.appendChild(el('span', '', 'Zeit'));
+        cols.appendChild(el('span', '', 'Dauer'));
+        cols.appendChild(el('span', '', 'Seite'));
+        cols.appendChild(el('span', '', 'Abstand'));
+        frag.appendChild(cols);
+      }
 
       res.groups.forEach(function (g) {
         var day = el('section', 'day');
         var head = el('div', 'day-head');
         head.appendChild(el('h3', 'day-title', g.label));
-        head.appendChild(el('span', 'day-count', g.rows.length + ' Mal'));
+        head.appendChild(el('span', 'day-count', g.rows.length ? g.rows.length + ' Mal gestillt' : ''));
         day.appendChild(head);
-        var rows = el('div', 'day-rows');
+        var card = el('div', 'day-rows');
+
         g.rows.forEach(function (r) {
           var e = r.entry;
           var mins = L.minutesBetween(e.start, e.end);
@@ -204,9 +294,25 @@
           b.appendChild(el('span', 'c-dur', L.durShort(mins)));
           b.appendChild(el('span', 'c-side', L.sideText(e.side, false)));
           b.appendChild(el('span', 'c-gap', L.gapText(r.gap)));
-          rows.appendChild(b);
+          card.appendChild(b);
         });
-        day.appendChild(rows);
+
+        if (g.diapers.length) {
+          var box = el('div', 'day-diapers');
+          box.appendChild(el('p', 'dd-summary', L.diaperSummary(g.diapers.length, g.wet, g.stool)));
+          var chips = el('div', 'dd-chips');
+          g.diapers.forEach(function (d) {
+            var c = el('button', 'dchip', L.clock(d.time) + ' ' + L.kindText(d.kind));
+            c.type = 'button';
+            c.setAttribute('data-diaper', d.id);
+            c.setAttribute('aria-label', 'Windel um ' + L.clock(d.time) + ', ' + L.kindText(d.kind) + '. Zum Ändern tippen.');
+            chips.appendChild(c);
+          });
+          box.appendChild(chips);
+          card.appendChild(box);
+        }
+
+        day.appendChild(card);
         frag.appendChild(day);
       });
     }
@@ -215,50 +321,59 @@
     list.textContent = '';
     list.appendChild(frag);
     show($('btn-more'), res.more);
-    show($('backup-line'), db.entries.length > 0);
+    show($('backup-line'), db.entries.length + db.diapers.length > 0);
     setText($('backup-when'), 'Zuletzt gesichert: ' + L.backupText(db.lastBackup, now) + ' ·');
   }
 
   function tick() {
     var now = Date.now();
+    if (toastUntil && now >= toastUntil) hideToast();
     if (L.dateValue(now) !== lastDayKey) renderList(now);
     renderHero(now);
+    renderDiaperCard(now);
+    syncDiaperClock(now);
   }
 
   /* ---------- Kurzmeldung mit „Rückgängig“ ---------- */
 
   function toast(text, undo) {
+    var ms = undo ? 6000 : 3500;
     clearTimeout(toastTimer);
     toastUndo = undo || null;
+    toastUntil = Date.now() + ms;
+    if (undo) guardSpot();   // erschiene „Rückgängig“ doch einmal unter dem Finger: der zweite Tipp nimmt nichts zurück
     setText($('toast-text'), text);
     show($('toast-undo'), !!undo);
     show($('toast'), true);
-    toastTimer = setTimeout(hideToast, undo ? 6000 : 3500);
+    toastTimer = setTimeout(hideToast, ms);
   }
 
   function hideToast() {
     clearTimeout(toastTimer);
     toastUndo = null;
+    toastUntil = 0;
     show($('toast'), false);
   }
 
+  // Damit ein zweiter Tipp das eben Gespeicherte nicht gleich wieder zurücknimmt, sitzt die Meldung oben –
+  // weit weg von „Speichern“ und „Beides“ (und die Stelle des letzten Tipps ist kurz geschützt, siehe tapShield).
   function onUndo() {
     var fn = toastUndo;
     hideToast();
-    if (fn) fn();
+    guardSpot();   // ein zweiter Tipp trifft nicht, was unter der Meldung liegt
+    if (fn && fn()) toast('Zurückgenommen');
   }
 
-  // Gefährliche Knöpfe brauchen zwei Tipps (der zweite frühestens nach 0,4 s).
+  // Gefährliche Knöpfe brauchen zwei Tipps (der zweite frühestens nach 0,6 s – schnelles Mehrfachtippen zählt nicht).
   function twoTap(btn, label, armedLabel, action) {
-    var now = Date.now();
-    if (btn.getAttribute('data-armed') === '1') {
-      if (now - Number(btn.getAttribute('data-armed-at')) < 400) return;
+    var now = ticks();
+    if (btn._armedAt !== undefined) {
+      if (now - btn._armedAt < 600) return;
       disarm(btn, label);
       action();
       return;
     }
-    btn.setAttribute('data-armed', '1');
-    btn.setAttribute('data-armed-at', String(now));
+    btn._armedAt = now;
     btn.textContent = armedLabel;
     btn.classList.add('armed');
     clearTimeout(btn._disarm);
@@ -267,15 +382,15 @@
 
   function disarm(btn, label) {
     clearTimeout(btn._disarm);
-    btn.removeAttribute('data-armed');
-    btn.textContent = label;
+    btn._armedAt = undefined;
+    if (btn.textContent !== label) btn.textContent = label;
     btn.classList.remove('armed');
   }
 
   /* ---------- Starten und Stoppen ---------- */
 
   function guard() {
-    var now = Date.now();
+    var now = ticks();
     if (now < guardUntil) return false;
     guardUntil = now + 800;
     return true;
@@ -306,7 +421,7 @@
       return;
     }
     toast('Gespeichert · ' + L.durText(L.minutesBetween(entry.start, entry.end)), function () {
-      mutate(function (d) {
+      return mutate(function (d) {
         if (d.running || !L.getEntry(d, entry.id)) return false;
         L.deleteEntry(d, entry.id);
         return L.restoreRunning(d, before);
@@ -320,13 +435,14 @@
       var ok = mutate(function (d) { removed = L.discardRunning(d); return !!removed; });
       if (ok && removed) {
         toast('Verworfen', function () {
-          mutate(function (d) { return L.restoreRunning(d, removed); });
+          return mutate(function (d) { return L.restoreRunning(d, removed); });
         });
       }
     });
   }
 
-  function onSide(which) {
+  function onSide(which, node) {
+    if (!fresh(node)) return;
     mutate(function (d) { return L.toggleRunningSide(d, which); });
   }
 
@@ -339,6 +455,7 @@
     } catch (e) {
       dlg.setAttribute('open', '');
     }
+    guardSpot();
     document.documentElement.classList.add('modal-open');
   }
 
@@ -350,6 +467,7 @@
   }
 
   function afterDialogClosed() {
+    guardSpot();
     if (!document.querySelector('dialog[open]')) document.documentElement.classList.remove('modal-open');
   }
 
@@ -357,7 +475,33 @@
     if (ev.target === ev.currentTarget) closeDialog(ev.currentTarget);
   }
 
+  // Doppeltipps abfangen: Der zweite Tipp träfe sonst das, was nach dem Öffnen oder Schließen
+  // eines Fensters plötzlich unter dem Finger liegt (zum Beispiel „Stillen starten“).
+  // Läuft vor allen anderen Tipp-Empfängern. Ein Tipp auf die geschützte Stelle zählt nicht und verlängert
+  // den Schutz ein wenig (höchstens auf das Doppelte), damit auch drei schnelle Tipps nichts auslösen.
+  function tapShield(ev) {
+    if (!ev.isTrusted) return;
+    var now = ticks();
+    var x = ev.clientX, y = ev.clientY;
+    var known = typeof x === 'number' && typeof y === 'number' && isFinite(x) && isFinite(y);
+    // Fehlt die Stelle einmal (kein Fingertipp), gilt vorsichtshalber jede Stelle als dieselbe.
+    var same = spot && (!known || !spot.known || (Math.abs(x - spot.x) <= SPOT && Math.abs(y - spot.y) <= SPOT));
+    if (spot && now < spot.until && same) {
+      spot.until = Math.min(now + SPOT_MS, spot.max);
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
+    lastTap = { x: x, y: y, known: known };
+  }
+
   /* ---------- Eintrag ändern / nachtragen ---------- */
+
+  function setField(input, value) {
+    // defaultValue: Das iOS-„Zurücksetzen“ springt dann auf die alte Zeit statt auf leer
+    input.defaultValue = value;
+    input.value = value;
+  }
 
   function openEdit(mode, id, reason) {
     hideToast();
@@ -381,18 +525,18 @@
       side: side,
       original: mode === 'new' ? null : { start: start, end: end },
       before: entry ? { id: entry.id, start: entry.start, end: entry.end, side: entry.side } : null,
-      touched: false
+      touched: false,
+      dateTouched: false   // erst wenn das Datum von Hand gewählt wurde, gilt es wörtlich
     };
 
     setText($('edit-title'), mode === 'new' ? 'Nachtragen' : mode === 'running' ? 'Beginn ändern' : 'Eintrag ändern');
-    // defaultValue: iOS-„Zurücksetzen“ springt dann auf die alte Zeit statt auf leer
     setField($('edit-date'), L.dateValue(start));
     $('edit-date').max = L.dateValue(now);
     setField($('edit-start'), L.clock(start));
     setField($('edit-end'), end !== null ? L.clock(end) : '');
     show($('edit-end-field'), mode !== 'running');
     show($('edit-side-row'), mode !== 'running');
-    $('edit-form').querySelector('.field-row').classList.toggle('single', mode === 'running');
+    $('edit-times').classList.toggle('single', mode === 'running');
     renderEditSide();
     show($('edit-delete'), mode === 'entry');
     disarm($('edit-delete'), 'Eintrag löschen');
@@ -407,11 +551,6 @@
     openDialog($('dlg-edit'));
   }
 
-  function setField(input, value) {
-    input.defaultValue = value;
-    input.value = value;
-  }
-
   function renderEditSide() {
     if (!edit) return;
     setPressed($('edit-side-L'), edit.side.indexOf('L') >= 0);
@@ -422,12 +561,21 @@
     return {
       date: $('edit-date').value,
       start: $('edit-start').value,
-      end: edit && edit.mode === 'running' ? null : $('edit-end').value
+      end: edit && edit.mode === 'running' ? null : $('edit-end').value,
+      dateFixed: !!(edit && edit.dateTouched)
     };
   }
 
-  function setPreview(text, isError) {
-    var p = $('edit-preview');
+  // Liest das Formular. Solange das Datum nicht von Hand gewählt wurde, zeigt das Datumsfeld den Tag,
+  // den die App für die Uhrzeit gefunden hat (zum Beispiel heute statt gestern kurz nach Mitternacht).
+  function resolveEdit(now) {
+    var r = L.buildTimes(readForm(), edit.original, now);
+    if (!r.error && !edit.dateTouched && $('edit-date').value !== r.date) setField($('edit-date'), r.date);
+    return r;
+  }
+
+  function setNote(id, text, isError) {
+    var p = $(id);
     setText(p, text);
     p.classList.toggle('error', !!isError);
   }
@@ -435,21 +583,23 @@
   function updateEditPreview() {
     if (!edit) return;
     var now = Date.now();
-    var r = L.buildTimes(readForm(), edit.original, now);
+    var r = resolveEdit(now);
     if (r.error) {
-      setPreview(edit.touched ? r.error : '', true);
+      setNote('edit-preview', edit.touched ? r.error : '', true);
       return;
     }
     if (edit.mode === 'running') {
-      setPreview('Läuft dann seit ' + L.durText(L.minutesBetween(r.start, now)), false);
+      setNote('edit-preview', 'Läuft dann seit ' + L.durText(L.minutesBetween(r.start, now)), false);
       return;
     }
-    setPreview('Dauer: ' + L.durText(L.minutesBetween(r.start, r.end)) + (r.nextDay ? ' (endet am nächsten Tag)' : ''), false);
+    setNote('edit-preview', L.dayLabel(r.start, now) + ' · Dauer: ' + L.durText(L.minutesBetween(r.start, r.end)) +
+      (r.nextDay ? ' (endet am nächsten Tag)' : ''), false);
   }
 
-  function onEditInput() {
+  function onEditInput(ev) {
     if (!edit) return;
     edit.touched = true;
+    if (ev && ev.target && ev.target.id === 'edit-date') edit.dateTouched = true;
     updateEditPreview();
   }
 
@@ -457,38 +607,47 @@
     ev.preventDefault();
     if (!edit) return;
     var now = Date.now();
-    var r = L.buildTimes(readForm(), edit.original, now);
+    var r = resolveEdit(now);
     if (r.error) {
       edit.touched = true;
-      setPreview(r.error, true);
+      setNote('edit-preview', r.error, true);
       return;
     }
-    var mode = edit.mode, id = edit.id, side = edit.side, before = edit.before;
-    var res;
+    var mode = edit.mode, id = edit.id, side = edit.side, before = edit.before, original = edit.original;
+    var res, changedElsewhere = false;
     if (mode === 'running') {
       res = mutate(function (d) {
-        if (!d.running || d.running.start === r.start) return false;
+        if (!d.running || d.running.start !== original.start) { changedElsewhere = true; return false; }
+        if (d.running.start === r.start) return false;
         d.running.start = r.start;
         return true;
       });
     } else if (mode === 'new') {
       res = mutate(function (d) { return L.addEntry(d, { start: r.start, end: r.end, side: side }) || false; });
     } else {
-      res = mutate(function (d) { return L.updateEntry(d, id, { start: r.start, end: r.end, side: side }) || false; });
+      res = mutate(function (d) {
+        var cur = L.getEntry(d, id);
+        if (!cur || cur.start !== before.start || cur.end !== before.end || cur.side !== before.side) { changedElsewhere = true; return false; }
+        return L.updateEntry(d, id, { start: r.start, end: r.end, side: side }) || false;
+      });
     }
     if (res === undefined) {
-      setPreview('Konnte nicht speichern. Bitte noch einmal versuchen.', true);
+      setNote('edit-preview', 'Konnte nicht speichern. Bitte noch einmal versuchen.', true);
       return;
     }
     closeDialog($('dlg-edit'));
+    if (changedElsewhere) {
+      toast('Inzwischen woanders geändert – bitte noch einmal ansehen.');
+      return;
+    }
     if (mode === 'new' && res) {
       var added = res;
       toast('Nachgetragen · ' + L.durText(L.minutesBetween(added.start, added.end)), function () {
-        mutate(function (d) { return L.deleteEntry(d, added.id) ? true : false; });
+        return mutate(function (d) { return L.deleteEntry(d, added.id) ? true : false; });
       });
     } else if (mode === 'entry' && res && before) {
       toast('Gespeichert', function () {
-        mutate(function (d) { return L.updateEntry(d, before.id, before) ? true : false; });
+        return mutate(function (d) { return L.updateEntry(d, before.id, before) ? true : false; });
       });
     }
   }
@@ -500,22 +659,183 @@
       var removed = null;
       var ok = mutate(function (d) { removed = L.deleteEntry(d, id); return !!removed; });
       if (ok === undefined) {
-        setPreview('Konnte nicht löschen. Bitte noch einmal versuchen.', true);
+        setNote('edit-preview', 'Konnte nicht löschen. Bitte noch einmal versuchen.', true);
         return;
       }
       closeDialog($('dlg-edit'));
       if (removed) {
         toast('Gelöscht', function () {
-          mutate(function (d) { return L.addEntry(d, removed) ? true : false; });
+          return mutate(function (d) { return L.addEntry(d, removed) ? true : false; });
         });
       }
     });
   }
 
-  function onEditSide(which) {
-    if (!edit) return;
+  function onEditSide(which, node) {
+    if (!edit || !fresh(node)) return;
     edit.side = L.toggleSide(edit.side, which);
     renderEditSide();
+  }
+
+  /* ---------- Wickeln ---------- */
+
+  var KIND_IDS = { N: 'kind-N', S: 'kind-S', NS: 'kind-NS' };
+
+  function openDiaper(mode, id) {
+    hideToast();
+    var now = Date.now();
+    var entry = null, time = now, kind = '';
+    if (mode === 'entry') {
+      entry = L.getDiaper(db, id);
+      if (!entry) { refresh(); return; }
+      time = entry.time;
+      kind = entry.kind;
+    }
+    dia = {
+      mode: mode,
+      id: entry ? entry.id : null,
+      kind: kind,
+      original: entry ? entry.time : null,
+      before: entry ? { id: entry.id, time: entry.time, kind: entry.kind } : null,
+      touched: false,       // Datum oder Uhrzeit angefasst: nicht mehr „jetzt“, sondern was im Formular steht
+      dateTouched: false    // Datum von Hand gewählt: gilt wörtlich
+    };
+    $('dlg-diaper').setAttribute('data-mode', mode);
+    setText($('diaper-title'), mode === 'new' ? 'Wickeln' : 'Windel ändern');
+    setField($('diaper-date'), L.dateValue(time));
+    $('diaper-date').max = L.dateValue(now);
+    setField($('diaper-time'), L.clock(time));
+    show($('diaper-save'), mode === 'entry');
+    show($('diaper-delete'), mode === 'entry');
+    disarm($('diaper-delete'), 'Eintrag löschen');
+    renderDiaperKinds();
+    setNote('diaper-note', mode === 'new' ? DIAPER_HINT : '', false);
+    openDialog($('dlg-diaper'));
+  }
+
+  function renderDiaperKinds() {
+    Object.keys(KIND_IDS).forEach(function (k) {
+      setPressed($(KIND_IDS[k]), !!dia && dia.mode === 'entry' && dia.kind === k);
+    });
+  }
+
+  // Solange beim neuen Eintrag niemand die Uhrzeit anfasst, zeigt das Fenster die aktuelle Zeit.
+  function syncDiaperClock(now) {
+    if (!dia || dia.mode !== 'new' || dia.touched || !$('dlg-diaper').open) return;
+    var dv = L.dateValue(now), tv = L.clock(now);
+    if ($('diaper-date').value !== dv) setField($('diaper-date'), dv);
+    if ($('diaper-date').max !== dv) $('diaper-date').max = dv;
+    if ($('diaper-time').value !== tv) setField($('diaper-time'), tv);
+  }
+
+  var DIAPER_HINT = 'Antippen genügt – das wird sofort gespeichert.';
+
+  function resolveDiaper(now) {
+    var r = L.buildMoment({ date: $('diaper-date').value, time: $('diaper-time').value, dateFixed: dia.dateTouched }, dia.original, now);
+    if (!r.error && !dia.dateTouched && $('diaper-date').value !== r.date) setField($('diaper-date'), r.date);
+    return r;
+  }
+
+  function onDiaperTouched(ev) {
+    if (!dia) return;
+    dia.touched = true;
+    if (ev && ev.type === 'focus') return;   // Feld geöffnet: ab jetzt läuft die Uhrzeit nicht mehr von selbst mit
+    if (ev && ev.target && ev.target.id === 'diaper-date') dia.dateTouched = true;
+    var now = Date.now();
+    var r = resolveDiaper(now);
+    if (r.error) {
+      setNote('diaper-note', r.error, true);
+      return;
+    }
+    // nicht heute? Dann ausdrücklich sagen, für wann notiert wird
+    var other = r.date !== L.dateValue(now) ? 'Für ' + L.whenText(r.time, now) + '.' : '';
+    if (dia.mode === 'new') setNote('diaper-note', (other ? other + ' ' : '') + DIAPER_HINT, false);
+    else setNote('diaper-note', other, false);
+  }
+
+  function onDiaperKind(kind) {
+    if (!dia) return;
+    if (dia.mode === 'new') {
+      saveDiaper(kind);
+      return;
+    }
+    dia.kind = kind;
+    renderDiaperKinds();
+  }
+
+  function onDiaperSubmit(ev) {
+    ev.preventDefault();
+    if (!dia) return;
+    if (dia.mode === 'new') {
+      setNote('diaper-note', 'Bitte antippen, was in der Windel war.', true);
+      return;
+    }
+    saveDiaper(dia.kind);
+  }
+
+  function saveDiaper(kind) {
+    if (!dia) return;
+    var now = Date.now();
+    var mode = dia.mode, id = dia.id, before = dia.before;
+    var time;
+    if (mode === 'new' && !dia.touched) {
+      time = now;
+    } else {
+      var r = resolveDiaper(now);
+      if (r.error) {
+        setNote('diaper-note', r.error, true);
+        return;
+      }
+      time = r.time;
+    }
+    var res, changedElsewhere = false;
+    if (mode === 'new') {
+      res = mutate(function (d) { return L.addDiaper(d, { time: time, kind: kind }) || false; });
+    } else {
+      res = mutate(function (d) {
+        var cur = L.getDiaper(d, id);
+        if (!cur || cur.time !== before.time || cur.kind !== before.kind) { changedElsewhere = true; return false; }
+        return L.updateDiaper(d, id, { time: time, kind: kind }) || false;
+      });
+    }
+    if (res === undefined) {
+      setNote('diaper-note', 'Konnte nicht speichern. Bitte noch einmal versuchen.', true);
+      return;
+    }
+    closeDialog($('dlg-diaper'));
+    if (changedElsewhere) {
+      toast('Inzwischen woanders geändert – bitte noch einmal ansehen.');
+      return;
+    }
+    if (mode === 'new' && res) {
+      var added = res;
+      toast('Windel notiert · ' + L.kindText(added.kind), function () {
+        return mutate(function (d) { return L.deleteDiaper(d, added.id) ? true : false; });
+      });
+    } else if (mode === 'entry' && res && before) {
+      toast('Gespeichert', function () {
+        return mutate(function (d) { return L.updateDiaper(d, before.id, before) ? true : false; });
+      });
+    }
+  }
+
+  function onDiaperDelete() {
+    twoTap($('diaper-delete'), 'Eintrag löschen', 'Wirklich löschen?', function () {
+      if (!dia || !dia.id) return;
+      var id = dia.id;
+      var removed = null;
+      var ok = mutate(function (d) { removed = L.deleteDiaper(d, id); return !!removed; });
+      if (ok === undefined) {
+        setNote('diaper-note', 'Konnte nicht löschen. Bitte noch einmal versuchen.', true);
+        return;
+      }
+      closeDialog($('dlg-diaper'));
+      if (removed) {
+        toast('Gelöscht', function () {
+          return mutate(function (d) { return L.addDiaper(d, removed) ? true : false; });
+        });
+      }
+    });
   }
 
   /* ---------- Einstellungen und Sicherung ---------- */
@@ -523,25 +843,26 @@
   function openSettings() {
     hideToast();
     $('set-target').value = String(db.settings.target);
-    setImportStatus('', false);
+    setNote('import-status', '', false);
     renderSettingsInfo();
     openDialog($('dlg-settings'));
   }
 
+  function countText() {
+    var n = db.entries.length, w = db.diapers.length;
+    if (!n && !w) return 'Noch keine Einträge';
+    var parts = [];
+    if (n) parts.push(n + (n === 1 ? ' Stillzeit' : ' Stillzeiten'));
+    if (w) parts.push(w + (w === 1 ? ' Windel' : ' Windeln'));
+    var first = Math.min(n ? db.entries[n - 1].start : Infinity, w ? db.diapers[w - 1].time : Infinity);
+    return parts.join(' · ') + ' seit ' + L.longDate(first);
+  }
+
   function renderSettingsInfo() {
     var now = Date.now();
-    var n = db.entries.length;
     setText($('info-backup'), 'Zuletzt gesichert: ' + L.backupText(db.lastBackup, now));
-    setText($('info-count'), n ? n + (n === 1 ? ' Eintrag' : ' Einträge') + ' seit ' + L.longDate(db.entries[n - 1].start) : 'Noch keine Einträge');
-    setText($('info-version'), 'Version ' + VERSION);
-    try {
-      if (window.caches) {
-        caches.keys().then(function (keys) {
-          var k = keys.filter(function (x) { return x.indexOf('stillen-') === 0; }).sort().pop();
-          if (k) setText($('info-version'), 'Version ' + k.replace('stillen-', ''));
-        }).catch(function () {});
-      }
-    } catch (e) { /* egal */ }
+    setText($('info-count'), countText());
+    setText($('info-version'), 'Version ' + BUILD);
     try {
       if (navigator.storage && navigator.storage.persisted) {
         navigator.storage.persisted().then(function (p) {
@@ -566,7 +887,10 @@
     renderSettingsInfo();
   }
 
+  var sharing = false;
+
   function onExport() {
+    if (sharing) return;
     var now = Date.now();
     var text = L.makeBackup(db, now);
     var name = 'Stillen-Sicherung-' + L.dateValue(now) + '.json';
@@ -575,11 +899,15 @@
     var canShare = false;
     try { canShare = !!(file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] })); } catch (e) { canShare = false; }
     if (canShare) {
+      sharing = true;
       navigator.share({ files: [file] }).then(function () {
+        sharing = false;
         markBackup(now);
-        setImportStatus('Sicherung erstellt.', false);
+        setNote('import-status', 'Sicherung erstellt.', false);
       }, function (err) {
-        if (err && err.name === 'AbortError') return;
+        sharing = false;
+        // Abgebrochen oder es läuft schon ein Teilen-Fenster: nichts tun und nichts als gesichert vermerken
+        if (err && (err.name === 'AbortError' || err.name === 'InvalidStateError')) return;
         download(text, name, now);
       });
       return;
@@ -599,16 +927,10 @@
       a.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
       markBackup(now);
-      setImportStatus('Sicherung als Datei gespeichert.', false);
+      setNote('import-status', 'Sicherung als Datei gespeichert.', false);
     } catch (e) {
-      setImportStatus('Sicherung hat nicht geklappt.', true);
+      setNote('import-status', 'Sicherung hat nicht geklappt.', true);
     }
-  }
-
-  function setImportStatus(text, isError) {
-    var p = $('import-status');
-    setText(p, text);
-    p.classList.toggle('error', !!isError);
   }
 
   function onImportFile() {
@@ -617,7 +939,7 @@
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) {
       input.value = '';
-      setImportStatus('Diese Datei ist zu groß für eine Stillen-Sicherung.', true);
+      setNote('import-status', 'Diese Datei ist zu groß für eine Stillen-Sicherung.', true);
       return;
     }
     var reader = new FileReader();
@@ -625,28 +947,28 @@
       input.value = '';
       var parsed = L.parseBackup(String(reader.result || ''));
       if (parsed.error) {
-        setImportStatus('Das ist keine Stillen-Sicherung.', true);
+        setNote('import-status', 'Das ist keine Stillen-Sicherung.', true);
         return;
       }
       var added = 0;
       var res = mutate(function (d) {
-        added = L.mergeEntries(d, parsed.entries);
+        added = L.mergeEntries(d, parsed.entries) + L.mergeDiapers(d, parsed.diapers);
         var changed = added > 0;
         if (!d.settings.target && parsed.target) { d.settings.target = parsed.target; changed = true; }
         return changed;
       });
       if (res === undefined) {
-        setImportStatus('Konnte die Sicherung nicht übernehmen.', true);
+        setNote('import-status', 'Konnte die Sicherung nicht übernehmen.', true);
         return;
       }
       $('set-target').value = String(db.settings.target);
       renderSettingsInfo();
-      if (added > 0) setImportStatus(added + (added === 1 ? ' Eintrag' : ' Einträge') + ' übernommen.', false);
-      else setImportStatus('Alles schon da – nichts Neues in der Sicherung.', false);
+      if (added > 0) setNote('import-status', added + (added === 1 ? ' Eintrag' : ' Einträge') + ' übernommen.', false);
+      else setNote('import-status', 'Alles schon da – nichts Neues in der Sicherung.', false);
     };
     reader.onerror = function () {
       input.value = '';
-      setImportStatus('Die Datei konnte nicht gelesen werden.', true);
+      setNote('import-status', 'Die Datei konnte nicht gelesen werden.', true);
     };
     reader.readAsText(file);
   }
@@ -675,31 +997,80 @@
     show($('install-banner'), dismissed);
   }
 
+  /* ---------- Offline-Helfer und Updates ----------
+     Eine neue Fassung wird im Hintergrund vollständig geladen und geprüft (sw.js). Die offene Seite
+     arbeitet so lange unverändert weiter. Beim nächsten Öffnen lädt sie einmal neu und ist dann aktuell.
+     Die Einträge liegen im Gerätespeicher und bleiben davon unberührt. */
+
+  var swReg = null;
+  var reloadPending = false;
+  var updateCheckedAt = 0;
+
   function registerWorker() {
     if (!('serviceWorker' in navigator)) return;
     var h = location.hostname;
     if (location.protocol !== 'https:' && h !== 'localhost' && h !== '127.0.0.1') return;
-    navigator.serviceWorker.register('sw.js').catch(function () {});
+    var sw = navigator.serviceWorker;
+    var hadController = !!sw.controller;
+    sw.addEventListener('controllerchange', function () {
+      if (!hadController) { hadController = true; return; }   // allererster Start: nichts neu zu laden
+      reloadPending = true;
+    });
+    sw.register('sw.js').then(function (reg) { swReg = reg; }).catch(function () {});
+  }
+
+  // App kommt nach vorn: höchstens alle 30 Minuten nach einer neuen Fassung sehen
+  function checkUpdate() {
+    var now = Date.now();
+    if (!swReg || Math.abs(now - updateCheckedAt) < 30 * L.MIN) return;
+    updateCheckedAt = now;
+    try { swReg.update().catch(function () {}); } catch (e) { /* egal */ }
+  }
+
+  // App kommt aus dem Hintergrund nach vorn. Liegt eine neue Fassung bereit, jetzt einmal neu laden –
+  // in diesem Moment stört es nicht (kein Fenster offen, noch nichts angetippt).
+  function onShow() {
+    if (document.hidden) return;
+    if (reloadPending && !document.querySelector('dialog[open]')) {
+      reloadPending = false;
+      window.location.reload();
+      return;
+    }
+    onFocus();
+  }
+
+  function onFocus() {
+    if (document.hidden) return;
+    refresh();
+    checkUpdate();
   }
 
   /* ---------- Start ---------- */
 
   function bind() {
+    document.addEventListener('click', tapShield, true);
+
     $('btn-main').addEventListener('click', onMain);
+    $('btn-diaper').addEventListener('click', function () { openDiaper('new'); });
     $('btn-settings').addEventListener('click', openSettings);
     $('btn-add').addEventListener('click', function () { openEdit('new'); });
     $('btn-adjust').addEventListener('click', function () { openEdit('running'); });
     $('btn-discard').addEventListener('click', onDiscard);
-    $('side-L').addEventListener('click', function () { onSide('L'); });
-    $('side-R').addEventListener('click', function () { onSide('R'); });
+    $('side-L').addEventListener('click', function () { onSide('L', this); });
+    $('side-R').addEventListener('click', function () { onSide('R', this); });
     $('list').addEventListener('click', function (ev) {
       var t = ev.target;
-      var row = t && t.closest ? t.closest('.row') : null;
-      if (row) openEdit('entry', row.getAttribute('data-id'));
+      if (!t || !t.closest) return;
+      var row = t.closest('.row');
+      if (row) { openEdit('entry', row.getAttribute('data-id')); return; }
+      var chip = t.closest('.dchip');
+      if (chip) openDiaper('entry', chip.getAttribute('data-diaper'));
     });
     $('btn-more').addEventListener('click', function () {
+      if (!fresh(this)) return;
       daysShown += DAYS_STEP * 2;
       renderList(Date.now());
+      guardSpot();   // der Knopf rutscht nach unten: ein zweiter Tipp trifft nicht die Zeile, die jetzt dort steht
     });
     $('btn-backup-open').addEventListener('click', openSettings);
     $('error-bar').addEventListener('click', clearError);
@@ -708,8 +1079,8 @@
     $('edit-form').addEventListener('submit', onEditSave);
     $('edit-cancel').addEventListener('click', function () { closeDialog($('dlg-edit')); });
     $('edit-delete').addEventListener('click', onEditDelete);
-    $('edit-side-L').addEventListener('click', function () { onEditSide('L'); });
-    $('edit-side-R').addEventListener('click', function () { onEditSide('R'); });
+    $('edit-side-L').addEventListener('click', function () { onEditSide('L', this); });
+    $('edit-side-R').addEventListener('click', function () { onEditSide('R', this); });
     ['edit-date', 'edit-start', 'edit-end'].forEach(function (id) {
       $(id).addEventListener('input', onEditInput);
       $(id).addEventListener('change', onEditInput);
@@ -720,10 +1091,30 @@
       afterDialogClosed();
     });
 
+    $('diaper-form').addEventListener('submit', onDiaperSubmit);
+    $('diaper-cancel').addEventListener('click', function () { closeDialog($('dlg-diaper')); });
+    $('diaper-delete').addEventListener('click', onDiaperDelete);
+    Object.keys(KIND_IDS).forEach(function (k) {
+      $(KIND_IDS[k]).addEventListener('click', function () { onDiaperKind(k); });
+    });
+    ['diaper-date', 'diaper-time'].forEach(function (id) {
+      $(id).addEventListener('input', onDiaperTouched);
+      $(id).addEventListener('change', onDiaperTouched);
+      $(id).addEventListener('focus', onDiaperTouched);
+    });
+    $('dlg-diaper').addEventListener('click', closeOnBackdrop);
+    $('dlg-diaper').addEventListener('close', function () {
+      if (!$('dlg-diaper').open) dia = null;
+      afterDialogClosed();
+    });
+
     $('set-close').addEventListener('click', function () { closeDialog($('dlg-settings')); });
     $('set-target').addEventListener('change', onTargetChange);
     $('btn-export').addEventListener('click', onExport);
     $('file-import').addEventListener('change', onImportFile);
+    $('btn-import').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); $('file-import').click(); }
+    });
     $('dlg-settings').addEventListener('click', closeOnBackdrop);
     $('dlg-settings').addEventListener('close', afterDialogClosed);
 
@@ -734,11 +1125,17 @@
     });
     $('install-banner').addEventListener('click', function () { show($('install'), true); });
 
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
-    window.addEventListener('pageshow', refresh);
-    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onShow);
+    window.addEventListener('pageshow', onShow);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('storage', function (ev) {
       if (!ev.key || ev.key === L.KEY) refresh();
+    });
+    window.addEventListener('error', function (ev) {
+      var src = ev && ev.filename ? String(ev.filename) : '';
+      if (/\/(app|logic)\.js/.test(src)) {
+        showError('Da ist etwas schiefgelaufen. Bitte die App schließen und neu öffnen. Die Einträge bleiben erhalten.');
+      }
     });
   }
 
@@ -751,12 +1148,18 @@
       db = res.db;
       if (res.tooNew) showError(errorText({ code: 'too-new' }));
       if (res.corrupt !== null && res.source !== 'main') {
-        try { if (store.getItem(L.KEY_RESCUE) === null) store.setItem(L.KEY_RESCUE, res.corrupt); } catch (e) { /* egal */ }
+        // Den unlesbaren Stand aufheben (falls sich daraus noch etwas retten lässt), dann sauber weiterarbeiten
+        try {
+          var rescueKey = L.KEY_RESCUE;
+          var kept = store.getItem(rescueKey);
+          if (kept !== null && kept !== res.corrupt) rescueKey += '.' + Date.now();
+          if (kept !== res.corrupt) store.setItem(rescueKey, res.corrupt);
+        } catch (e) { /* egal */ }
         try { L.save(store, db, { allowShrink: true }); } catch (e) { /* zeigt sich beim nächsten Speichern */ }
         if (res.source === 'prev') toast('Die Einträge wurden wiederhergestellt.');
         else showError('Die gespeicherten Daten waren beschädigt. Falls du eine Sicherung hast: Einstellungen → Sicherung einlesen.');
       }
-      if (isStandalone() || db.entries.length) askPersist();
+      if (isStandalone() || db.entries.length || db.diapers.length) askPersist();
     }
     bind();
     renderAll();
