@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.0-6b243d8d';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-2ec30156';   // setzt werkzeuge/version.mjs
 
   // Stand 2: zusätzlich Windeln („diapers“). Stand 3: zusätzlich Pre-Milch („bottles“, mit Milliliter).
   // Eine ältere App-Fassung schreibt in einen neueren Stand nicht mehr (Schutz „too-new“),
@@ -243,8 +243,9 @@
     db.running = timer(runId(db.running), start, db.running.side);
     return true;
   }
-  // Zwei Uhren mit fast gleichem Beginn meinen dasselbe Stillen (zwei Handys, eines davon gerade ohne Netz)
-  function sameFeeding(a, b) { return Math.abs(a.start - b.start) <= HOUR; }
+  // Zwei Uhren mit fast gleichem Beginn meinen dasselbe Stillen (zwei Handys, eines davon gerade ohne Netz).
+  // Nur zehn Minuten: Neugeborene trinken oft schon nach einer halben Stunde wieder.
+  function sameFeeding(a, b) { return Math.abs(a.start - b.start) <= 10 * MIN; }
 
   function startRunning(db, now) {
     if (db.running) return false;
@@ -255,8 +256,8 @@
   function stopRunning(db, now) {
     if (!db.running) return null;
     // Kennung aus der Uhr: Tippen zwei Handys bei derselben Uhr auf „Fertig“, wird daraus trotzdem nur ein Eintrag.
-    var id = 'uhr-' + runId(db.running);
-    if (indexOfId(db.entries, id) >= 0) id = makeId();
+    var id = 'uhr-' + runId(db.running), old = indexOfId(db.entries, id);
+    if (old >= 0) db.entries.splice(old, 1);   // diese Uhr war schon einmal beendet und lief weiter: gilt bis jetzt
     var e = { id: id, start: db.running.start, end: Math.max(now, db.running.start), side: db.running.side };
     db.entries.push(e);
     sortEntries(db.entries);

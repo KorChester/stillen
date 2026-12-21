@@ -729,6 +729,110 @@ await test('Zwei Handys mit derselben alten Sicherung: Wer zuerst verbunden ist,
   assert.equal(a.db.bottles[0].ml, 90);
 });
 
+await test('Uhr: „Fertig“ von gestern gegen „Rückgängig“ von heute – Uhr und Eintrag gehören zusammen', async () => {
+  // Oma tippt ohne Netz „Fertig“. Mama tippt später aus Versehen „Fertig“, nimmt es zurück und stillt weiter.
+  for (const order of ['Mama zuerst', 'Oma zuerst']) {
+    const { fam, clock, phones: [a, b] } = setup('Mama', 'Oma');
+    await a.join(fam.code); await b.join(fam.code); a.start(); await a.sync(); await b.sync();
+    clock.t += 20 * MIN; b.stop(); clock.t += 5 * MIN; const e = a.stop(); clock.t += 3000; e.undo(); clock.t += 2000;
+    for (const p of order === 'Mama zuerst' ? [a, b, a, b] : [b, a, b, a]) await p.sync();
+    same(a, b, order);
+    assert.ok(a.db.running && a.db.entries.length === 0, order + ': die Uhr läuft weiter');
+    clock.t += MIN; a.stop(); await a.sync(); await b.sync(); same(a, b); assert.equal(b.db.entries.length, 1);
+  }
+  // Beide tippen „Fertig“, Mama nimmt ihres zurück, ihre Uhr geht eine Minute nach: Uhr oder Eintrag muss übrig bleiben
+  const { fam, clock, phones: [a, b] } = setup('Mama', 'Papa');
+  a.skew = -MIN; await a.join(fam.code); await b.join(fam.code); a.start(); await a.sync(); await b.sync();
+  clock.t += 20 * MIN; b.stop(); await b.sync(); clock.t += 3000; const e = a.stop(); await a.sync(); clock.t += 3000; e.undo(); await a.sync(); await b.sync(); same(a, b);
+  assert.equal(a.db.entries.length + (a.db.running ? 1 : 0), 1);
+});
+
+await test('Uhr: Papa startet aus Versehen und verwirft – Mamas Stillen läuft weiter, auch wenn beides zusammenfiel', async () => {
+  for (const gap of [2, 40]) for (const mamaFirst of [true, false]) for (const seen of [true, false]) {
+    const { fam, clock, phones: [a, b] } = setup('Mama', 'Papa');
+    await a.join(fam.code); await b.join(fam.code);
+    const [one, two] = mamaFirst ? [a, b] : [b, a];
+    one.start(); clock.t += gap * MIN; two.start();
+    const mine = L.runId(a.db.running), start = a.db.running.start, his = L.runId(b.db.running);
+    await b.sync(); await a.sync(); clock.t += MIN;
+    if (seen) await b.sync();                          // weiß Papa schon, dass Mama auch stillt?
+    const he = L.runId(b.db.running);
+    if (he === his) { b.do((d) => L.discardRunning(d)); await b.sync(); } else { b.stop(); await b.sync(); }   // sieht er Mamas Uhr, verwirft er nicht
+    await a.sync(); await b.sync(); await a.sync();
+    clock.t += 10 * MIN; if (a.db.running) a.stop(); await a.sync(); await b.sync();
+    const hit = a.db.entries.some((x) => x.id === 'uhr-' + mine || (x.start <= start + 1000 && x.end >= start));
+    assert.ok(hit, JSON.stringify({ gap, mamaFirst, seen }));
+  }
+});
+
+await test('Uhr: kurz gestillt, „Fertig“ noch unterwegs, Papa startet schon die nächste Stillzeit – beide bleiben', async () => {
+  for (const pause of [4, 25]) {
+    const { fam, clock, phones: [a, b] } = setup('Mama', 'Papa');
+    await a.join(fam.code); await b.join(fam.code);
+    a.start(); await a.sync(); clock.t += 5 * MIN; a.stop();          // Papa weiß von nichts
+    clock.t += pause * MIN; b.start(); const second = b.db.running.start; await b.sync();
+    clock.t += 5 * MIN; await a.sync(); await b.sync(); await a.sync(); same(a, b);
+    assert.equal(a.db.running && a.db.running.start, second, 'Papas Uhr läuft');
+    clock.t += 5 * MIN; b.stop(); await b.sync(); await a.sync(); same(a, b); assert.equal(a.db.entries.length, 2);
+  }
+});
+
+await test('Uhr: Beginn und Seite auf zwei Handys geändert ergänzen sich; frühere eigene Uhr geht beim Verbinden nicht verloren', async () => {
+  for (const first of [0, 1]) {
+    const { fam, clock, phones } = setup('Mama', 'Papa'), [a, b] = phones;
+    await a.join(fam.code); await b.join(fam.code); a.start(); await a.sync(); await b.sync();
+    const start = a.db.running.start;
+    clock.t += 5 * MIN;
+    const acts = [() => a.do((d) => L.moveRunning(d, start - 20 * MIN)), () => b.do((d) => L.toggleRunningSide(d, 'L'))];
+    acts[first](); clock.t += 5000; acts[1 - first]();
+    await phones[first].sync(); await phones[1 - first].sync(); await a.sync(); await b.sync(); same(a, b);
+    assert.deepEqual([a.db.running.start, a.db.running.side], [start - 20 * MIN, 'L']);
+  }
+  // Mama stillt schon, hat über 400 Einträge und verbindet sich; Papas Uhr begann fünf Minuten später
+  const { fam, clock, phones: [a, b] } = setup('Mama', 'Papa');
+  a.do((d) => { for (let i = 0; i < 900; i++) d.diapers.push({ id: 'w' + i, time: t('2026-12-21T08:00') - i * HOUR, kind: 'N' }); return true; });
+  a.start(); const start = a.db.running.start; clock.t += 5 * MIN;
+  await b.join(fam.code); b.start(); await b.sync(); clock.t += MIN;
+  await a.join(fam.code); await b.sync(); same(a, b); assert.equal(b.db.running.start, start);
+});
+
+await test('Notiz ohne Änderung (Absturz oder voller Speicher genau dazwischen) überschreibt bei niemandem etwas', async () => {
+  const { fam, clock, phones: [a, b] } = setup('Mama', 'Oma');
+  await a.join(fam.code); const x = a.bottle('2026-12-21T08:00', 60); a.start(); await a.sync(); await b.join(fam.code);
+  clock.t += MIN; b.do((d) => L.updateBottle(d, x.id, { time: x.time, ml: 90 })); await b.sync();
+  const half = (fn) => { a.s.fail = L.KEY; assert.throws(() => a.do(fn)); a.s.fail = ''; };   // Notiz geschrieben, Eintrag nicht
+  clock.t += 5000;
+  half((d) => L.updateBottle(d, x.id, { time: x.time, ml: 65 })); half((d) => L.stopRunning(d, a.now()));
+  half((d) => L.addDiaper(d, { time: a.now(), kind: 'N' })); half((d) => L.discardRunning(d)); half((d) => L.deleteBottle(d, x.id));
+  await a.sync(); await b.sync(); same(a, b);
+  assert.deepEqual([b.db.bottles[0].ml, !!b.db.running, b.db.entries.length, b.db.diapers.length], [90, true, 0, 0]);
+});
+
+await test('Sicherung mitten im Stillen zurückgeholt: Beendetes läuft nicht wieder, Berichtigtes und Altes bleiben richtig', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-server-'));
+  try {
+    for (const again of [false, true]) {
+      const file = path.join(dir, again + '.sqlite'), secret = Buffer.alloc(32, 5);
+      let store = openStore(file, secret); const fam = store.addFamily('x'), clock = { t: t('2026-12-21T05:00:00') }; let net = link(store);
+      const a = new Phone('Mama', net, clock), b = new Phone('Papa', net, clock);
+      const x = a.bottle('2026-12-21T03:00', 60), y = a.bottle('2026-12-21T03:30', 50);   // aus der Zeit vor dem Verbinden
+      await a.join(fam.code); await b.join(fam.code);
+      clock.t += MIN; a.do((d) => L.updateBottle(d, x.id, { time: x.time, ml: 90 })); a.do((d) => L.deleteBottle(d, y.id));
+      if (!again) { await a.sync(); }                       // Papa bekommt davon nichts mehr mit
+      a.start(); await a.sync(); await (again ? b.sync() : null); clock.t += 10 * MIN;
+      const saved = store.backup(path.join(dir, 's' + again));
+      clock.t += 10 * MIN; const e = a.stop(); await a.sync();
+      clock.t += MIN; a.do((d) => L.updateEntry(d, e.id, { start: e.start, end: e.start + 15 * MIN, side: 'L' })); await a.sync();
+      clock.t += 25 * MIN; a.start(); if (!again) { clock.t += 15 * MIN; a.stop(); } await a.sync();
+      const want = a.view();
+      store.close(); restore(file, path.join(dir, 's' + again, saved), secret); store = openStore(file, secret); net = link(store); a.net = b.net = net;
+      clock.t += MIN; for (const p of again ? [a, b, a] : [b, a, b, a]) await p.sync();
+      assert.deepEqual(a.view(), want, 'Mama ' + again); assert.deepEqual(b.view(), want, 'Papa ' + again);
+      store.close();
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 await test('Zufall: eine bedient, schlechtes Netz – überall steht genau das, was sie zuletzt wollte', async () => {
   let seed = Number(process.env.SEED || 1) + 7, undos = 0;
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
@@ -765,14 +869,20 @@ await test('Zufall: Uhren auf vier Handys, oft ohne Netz – keine angefangene S
   for (let game = 0; game < Number(process.env.SPIELE || 60); game++) {
     const { fam, clock, net, phones } = setup('Mama', 'Papa', 'Oma', 'Opa');
     for (const p of phones) await p.join(fam.code);
-    const timers = new Map(), gone = new Set();
+    const timers = new Map(), gone = new Set(); let undo = null;
     net.mode = () => (rnd() < 0.35 ? 'hin' : ''); net.lost = () => rnd() < 0.15;
     for (let i = 0; i < 70; i++) {
-      clock.t += Math.floor(rnd() * 4 * MIN) + (rnd() < 0.12 ? Math.floor(rnd() * 5 * HOUR) : 0);
-      const p = pick(phones), o = rnd(), run = p.db.running;
-      if (o < 0.16 && !run) { p.start(); timers.set(L.runId(p.db.running), p.db.running.start); }
-      else if (o < 0.3 && run) { const e = p.stop(); if (e && rnd() < 0.25) { if (rnd() < 0.5) await p.sync(); clock.t += 3000; e.undo(); } }
-      else if (o < 0.34 && run) { p.do((d) => L.discardRunning(d)); gone.add(L.runId(run)); }
+      clock.t += undo && rnd() < 0.5 ? 1000 : Math.floor(rnd() * 4 * MIN) + (rnd() < 0.12 ? Math.floor(rnd() * 5 * HOUR) : 0);
+      const p = undo && rnd() < 0.4 ? undo.p : pick(phones), o = rnd(), run = p.db.running;
+      if (o < 0.16 && !run) { p.start(); timers.set(L.runId(p.db.running), p.db.running.start); undo = null; }
+      else if (undo && undo.p === p && clock.t <= undo.until && o < 0.6) { const u = undo; undo = null; if (u.fn()) gone.delete(u.id); }
+      else if (o < 0.3 && run) { const e = p.stop(); undo = { p, id: L.runId(run), until: clock.t + 6000, fn: e.undo }; if (rnd() < 0.4) clock.t += 3000; else undo.until = 0; }
+      else if (o < 0.34 && run) {
+        // Wer verwirft, sieht die Uhr – auch das eigene Stillen, das darin aufgegangen ist
+        const own = G.load(p.s).reserve;
+        p.do((d) => L.discardRunning(d)); gone.add(L.runId(run)); if (own) gone.add(L.runId(own));
+        undo = own ? null : { p, id: L.runId(run), until: clock.t + 6000, fn: () => p.do((d) => L.restoreRunning(d, run)) };
+      }
       else if (o < 0.4 && run) p.do((d) => L.toggleRunningSide(d, pick(['L', 'R'])));
       else if (o < 0.43 && run) p.do((d) => L.moveRunning(d, d.running.start - Math.floor(rnd() * 5) * MIN));
       else await p.sync();
@@ -781,12 +891,14 @@ await test('Zufall: Uhren auf vier Handys, oft ohne Netz – keine angefangene S
     // Zum Schluss beendet jeder, was bei ihm noch läuft
     for (let k = 0; k < 6; k++) { for (const p of phones) await p.sync(); clock.t += MIN; for (const p of phones) if (p.db.running) { p.stop(); await p.sync(); } }
     for (const p of phones) { same(phones[0], p, `Spiel ${game}, ${p.name}`); assert.equal(p.db.running, null, `Spiel ${game}`); const st = G.load(p.s); assert.deepEqual([st.zeit, st.weg, st.uhr], [{}, {}, {}], 'nichts offen'); }
-    const ids = new Set(phones[0].db.entries.map((e) => e.id));
-    assert.equal(ids.size, phones[0].db.entries.length);
+    const list = phones[0].db.entries, ids = new Set(list.map((e) => e.id));
+    assert.equal(ids.size, list.length);
+    for (const e of list) assert.ok(timers.has(e.id.slice(4)), 'jeder Eintrag gehört zu genau einer Uhr');
     for (const [id, start] of timers) {
       seen++;
-      const near = [...timers].some(([x, s]) => x !== id && Math.abs(s - start) <= 70 * MIN);   // mit einer fast gleichzeitigen zusammengelegt
-      assert.ok(ids.has('uhr-' + id) || gone.has(id) || near, `Spiel ${game}: Stillzeit ab ${new Date(start).toISOString()} fehlt`);
+      // steht als eigener Eintrag da, wurde verworfen, oder steckt in einem fast gleichzeitig begonnenen (Beginn wird hier bis zu 4 Minuten je Mal korrigiert)
+      const inside = list.some((e) => e.start <= start + 12 * MIN && e.end >= start - 12 * MIN);
+      assert.ok(ids.has('uhr-' + id) || gone.has(id) || inside, `Spiel ${game}: Stillzeit ab ${new Date(start).toISOString()} fehlt`);
     }
   }
   assert.ok(seen > 200, String(seen));
@@ -826,6 +938,10 @@ await test('Zufall: vier Handys, schlechtes Netz, falsche Uhren – am Ende übe
     }
     net.mode = 'an'; net.lost = null; net.hook = null;
     for (let k = 0; k < 3; k++) for (const p of phones) assert.equal((await p.sync()).ok, true);
+    // Uhren, die weit auseinander begannen, laufen jede auf ihrem Handy weiter – erst beendet jeder seine
+    for (const p of phones) assert.deepEqual([p.db.entries, p.db.diapers, p.db.bottles], [phones[0].db.entries, phones[0].db.diapers, phones[0].db.bottles], `Spiel ${game}, ${p.name}`);
+    for (let k = 0; k < 4; k++) for (const p of phones) { if (p.db.running && k) p.stop(); assert.equal((await p.sync()).ok, true); }
+    for (const p of phones) await p.sync();
     for (const p of phones) same(phones[0], p, `Spiel ${game}, ${p.name}`);
     const all = new Map([...phones[0].db.bottles.map((x) => [x.id, x.ml]), ...phones[0].db.diapers.map((x) => [x.id, x.kind]), ...phones[0].db.entries.map((x) => [x.id, x.side])]);
     // („uhr-…“ entsteht aus der gemeinsamen Uhr und kann von mehreren Handys kommen – da zählt nur, dass alle gleich sind)

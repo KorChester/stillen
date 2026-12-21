@@ -5,7 +5,7 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich;
-  var BUILD = '1.3.0-6b243d8d';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-2ec30156';   // setzt werkzeuge/version.mjs
   var RELOAD_KEY = 'stillen.neu-laden';
   var VIEW_KEY = 'stillen.ansehen.v1';
   var INSTEAD_KEY = 'stillen.ansehen.statt.v1';   // Code in der Adresse, für den ein neuerer eingetippt wurde

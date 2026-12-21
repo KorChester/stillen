@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.0-6b243d8d';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-2ec30156';   // setzt werkzeuge/version.mjs
   var SERVER = 'https://stillen.physiques-unlimited.de';
   var KEY = 'stillen.familie.v1';
   var RUNNING = '_uhr';      // die laufende Uhr ist ein eigener Datensatz
@@ -34,10 +34,11 @@
      stand        Kennung → [Nr., Prüfsumme des Inhalts (null = gelöscht), von wem, wann geändert];
                   bei der Uhr dazu [Kennung der Uhr, ihr Beginn]
      Nur solange noch nicht abgeglichen:
-     zeit         Kennung → wann hier geändert
+     zeit         Kennung → [wann hier geändert, Prüfsumme des neuen Inhalts]
      weg          Kennung → wann hier gelöscht
      wer          Kennung → wer es hier war (der Name lässt sich ja wechseln)
-     uhr          Kennung der Uhr → { an: gestartet oder fortgesetzt / beendet, zeit, von }
+     uhr          Kennung der Uhr → { an: läuft / beendet, wieder: war schon beendet, zeit, von }
+     reserve      eigene Uhr, die für eine fast gleichzeitige gemeinsame zurückgestellt wurde
      getrennt     Verbindung getrennt. Der Merkzettel bleibt, damit beim nächsten Verbinden nichts durcheinanderkommt. */
 
   function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
@@ -56,7 +57,7 @@
   function blank(code, name) {
     return {
       v: 1, code: code, name: name, handy: L.makeId(), ansehen: '', familie: '', namen: [], epoche: '', nr: 0,
-      stand: {}, zeit: {}, weg: {}, wer: {}, uhr: {}, letzter: 0, getrennt: false
+      stand: {}, zeit: {}, weg: {}, wer: {}, uhr: {}, reserve: null, letzter: 0, getrennt: false
     };
   }
 
@@ -75,6 +76,7 @@
     if (raw.nr > 0) st.nr = raw.nr;
     if (raw.letzter > 0) st.letzter = raw.letzter;
     ['stand', 'zeit', 'weg', 'wer', 'uhr'].forEach(function (k) { if (isObj(raw[k])) st[k] = raw[k]; });
+    st.reserve = L.normalizeDb({ running: raw.reserve }).running;
     return st;
   }
 
@@ -167,7 +169,7 @@
     var a = records(before), b = records(after), id;
     for (id in b) {
       if (a[id] && a[id].sum === b[id].sum) continue;
-      st.zeit[id] = now;
+      st.zeit[id] = [now, b[id].sum];
       st.wer[id] = st.name;
       delete st.weg[id];
     }
@@ -180,12 +182,17 @@
     // Die Uhr: Welche wurde beendet, welche gestartet oder (mit „Rückgängig“) fortgesetzt?
     var x = before.running ? L.runId(before.running) : '', y = after.running ? L.runId(after.running) : '';
     if (x === y) return;
+    var k = st.stand[RUNNING], again = !!y && (endedHere(st, y) || (!!k && k[1] === null && k[4] === y));
     if (x) st.uhr[x] = { an: false, zeit: now, von: st.name };
-    if (y) st.uhr[y] = { an: true, zeit: now, von: st.name };
+    if (y) st.uhr[y] = { an: true, wieder: again, zeit: now, von: st.name };
+    st.reserve = null;   // wer hier tippt, hat die Uhr gesehen
     if (!y) { delete st.zeit[RUNNING]; delete st.wer[RUNNING]; }
   }
 
   function knownSum(st, id) { return st.stand[id] ? st.stand[id][1] : null; }
+
+  // Wann wurde das hier geändert? Eine Notiz gilt nur, wenn dieser Inhalt auch wirklich gespeichert wurde.
+  function editedAt(st, id, now) { var z = st.zeit[id]; return z && z[1] === now ? z[0] : undefined; }
 
   // Die Uhr, die zuletzt im gemeinsamen Tagebuch lief: { id, start } oder null
   function knownTimer(st) {
@@ -207,10 +214,10 @@
   function outgoing(db, st) {
     var here = records(db), list = [], sent = Object.create(null), timers = [], more = false, id;
     function add(id) {
-      list.push({ id: id, art: here[id].art, daten: here[id].daten, basis: st.stand[id] ? st.stand[id][0] : 0, zeit: st.zeit[id] || 0, von: st.wer[id] });
+      list.push({ id: id, art: here[id].art, daten: here[id].daten, basis: st.stand[id] ? st.stand[id][0] : 0, zeit: editedAt(st, id, here[id].sum) || 0, von: st.wer[id] });
       sent[id] = here[id].sum;
     }
-    function open(id) { return knownSum(st, id) !== here[id].sum || st.zeit[id] !== undefined; }
+    function open(id) { return knownSum(st, id) !== here[id].sum || editedAt(st, id, here[id].sum) !== undefined; }
     for (id in here) {
       if (id === RUNNING || !open(id)) continue;
       if (list.length >= CHUNK) { more = true; break; }
@@ -224,7 +231,10 @@
     }
     if (!more) {   // die Uhr zuletzt, damit der fertige Eintrag nie nach ihrem Ende ankommt
       var run = db.running ? L.runId(db.running) : '';
-      for (id in st.uhr) if (st.uhr[id].an === (id === run)) timers.push({ id: id, an: st.uhr[id].an, zeit: st.uhr[id].zeit, von: st.uhr[id].von });
+      for (id in st.uhr) {
+        var u = st.uhr[id];
+        if (u.an === (id === run)) timers.push({ id: id, an: u.an, wieder: !!u.wieder, zeit: u.zeit, von: u.von, basis: st.stand[RUNNING] ? st.stand[RUNNING][0] : 0 });
+      }
       if (run && open(RUNNING) && !apart(db, st)) add(RUNNING);
     }
     return { list: list, timers: timers, run: db.running ? L.runId(db.running) : '', sent: sent, more: more, open: list.length + timers.length > 0 };
@@ -248,7 +258,7 @@
       var id = r.id;
       if (id === RUNNING) { timer = r; return; }
       var now = here[id] ? here[id].sum : null;
-      var touched = id in sent ? now !== sent[id] : ((st.weg[id] !== undefined && now === null) || (now !== null && (st.zeit[id] !== undefined || now !== knownSum(st, id))));
+      var touched = id in sent ? now !== sent[id] : ((st.weg[id] !== undefined && now === null) || (now !== null && (editedAt(st, id, now) !== undefined || now !== knownSum(st, id))));
       var value = clean(r);
       var next = value ? record(r.art, value).sum : null;
       if (touched && next !== now) {
@@ -279,7 +289,7 @@
     }
     // Aufräumen: Was hier genauso steht wie beim Server, ist erledigt (zum Beispiel gelöscht und gleich zurückgenommen)
     var after = records(db);
-    for (var z in st.zeit) if (!after[z] || knownSum(st, z) === after[z].sum) delete st.zeit[z];
+    for (var z in st.zeit) if (!after[z] || editedAt(st, z, after[z].sum) === undefined || knownSum(st, z) === after[z].sum) delete st.zeit[z];
     for (var w in st.weg) if (after[w]) delete st.weg[w];
     for (var p in st.wer) if (st.zeit[p] === undefined && st.weg[p] === undefined) delete st.wer[p];
     st.epoche = answer.epoche;
@@ -290,9 +300,15 @@
   // Die Uhr: Der Server nennt die Uhr, die im gemeinsamen Tagebuch läuft oder zuletzt beendet wurde (r).
   // Hier kann inzwischen eine andere laufen. ended = Kennung der Uhr von diesem Handy, wenn sie schon jemand beendet hat.
   function mergeTimer(db, st, r, ended, sent) {
-    var before = db.running, run = before, id = run ? L.runId(run) : '', k = st.stand[RUNNING];
+    var before = db.running, run = before, id = run ? L.runId(run) : '', k = st.stand[RUNNING], own = st.reserve;
     function resumed(x) { return !!st.uhr[x] && st.uhr[x].an; }   // hier gerade erst fortgesetzt, der Server weiß es noch nicht
-    if (run && id === ended && !resumed(id)) { run = null; id = ''; }
+    if (run && id === ended && !resumed(id)) {
+      // Steckt das eigene, zurückgestellte Stillen im fertigen Eintrag? Sonst (verworfen oder schon vorher zu Ende) läuft es weiter.
+      var done = own && db.entries.some(function (e) { return e.id === 'uhr-' + id && e.end >= own.start; });
+      run = done ? null : own;
+      st.reserve = null;
+      id = run ? L.runId(run) : '';
+    }
     if (r && isObj(r.daten)) {
       var value = clean({ id: RUNNING, art: 'U', daten: r.daten }), theirs = value ? L.runId(value) : '';
       var next = value && !r.weg ? record('U', value).sum : null, nr = r.nr;
@@ -301,9 +317,14 @@
         else if (!run) run = value;
         else if (id === theirs) {
           var now = record('U', run).sum;
-          if ((RUNNING in sent ? now !== sent[RUNNING] : st.zeit[RUNNING] !== undefined) && now !== next) nr = k ? k[0] : 0;   // hier inzwischen geändert
+          if ((RUNNING in sent ? now !== sent[RUNNING] : editedAt(st, RUNNING, now) !== undefined) && now !== next) nr = k ? k[0] : 0;   // hier inzwischen geändert
           else run = value;
-        } else if (L.sameFeeding(run, value)) run = value;   // dasselbe Stillen; sonst läuft die eigene hier weiter (apart)
+        } else if (L.sameFeeding(run, value) && (RUNNING in sent || run.start >= value.start)) {
+          // Dasselbe Stillen: Die gemeinsame Uhr gilt, die eigene wird zurückgestellt. (Begann die eigene früher, geht sie
+          // erst noch hinaus. Liegen beide weit auseinander, läuft die eigene hier weiter, siehe apart.)
+          if (!st.reserve) st.reserve = run;
+          run = value;
+        }
       }
       if (value) st.stand[RUNNING] = [nr, next, r.von || '', r.zeit || 0, theirs, value.start];
     }
@@ -339,17 +360,21 @@
   // Andere Datenbank als bisher, zum Beispiel aus einer Sicherung: Alles geht noch einmal hinaus, jeweils mit der Zeit der
   // letzten Änderung – so setzt sich überall die neueste Fassung durch, und Gelöschtes bleibt gelöscht.
   function startOver(st, db) {
-    var here = records(db), id, k = st.stand[RUNNING];
+    var here = records(db), id, k = st.stand[RUNNING], again = {};
     for (id in st.stand) {
       if (id === RUNNING) continue;
       var s = st.stand[id];
-      if (here[id] && st.zeit[id] === undefined) { st.zeit[id] = s[3] || st.letzter; st.wer[id] = s[2]; }
+      if (here[id] && editedAt(st, id, here[id].sum) === undefined) { st.zeit[id] = [s[3] || 0, here[id].sum]; st.wer[id] = s[2]; }
+      if (here[id]) again[id] = [-1, '', s[2], 0];   // -1: „kannte ich schon“, nur eben aus der anderen Datenbank
       if (!here[id] && s[1] === null && st.weg[id] === undefined) { st.weg[id] = s[3] || st.letzter; st.wer[id] = s[2]; }
     }
     if (k && k[1] === null && k[4] && !st.uhr[k[4]]) st.uhr[k[4]] = { an: false, zeit: k[3] || st.letzter, von: k[2] };
-    if (k && db.running && k[4] === L.runId(db.running) && st.zeit[RUNNING] === undefined) { st.zeit[RUNNING] = k[3] || st.letzter; st.wer[RUNNING] = k[2]; }
+    if (k && db.running && k[4] === L.runId(db.running) && editedAt(st, RUNNING, here[RUNNING].sum) === undefined) {
+      st.zeit[RUNNING] = [k[3] || st.letzter, here[RUNNING].sum];
+      st.wer[RUNNING] = k[2];
+    }
     st.nr = 0;
-    st.stand = {};
+    st.stand = again;
   }
 
   // Einmal abgleichen (mehrere Runden, falls viel zu tun ist). Wirft nie; Rückgabe { ok, changed, error }.

@@ -202,14 +202,14 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
   // Die Uhr: Jede hat eine feste Kennung. Beendet bleibt beendet – außer jemand nimmt es ausdrücklich zurück.
   function decideTimer(family, u, sender, now) {
     const who = { name: cleanName(u.von) || sender.name, handy: sender.handy }, at = timeOf(u.zeit, now);
-    const t = q.timer.get(family, u.id);
+    const t = q.timer.get(family, u.id), old = q.get.get(family, RUNNING);
     if (u.an) {
-      if (t && t.beendet && (t.handy === who.handy || at >= t.zeit)) q.setTimer.run(family, u.id, 0, who.handy, at);
+      const may = t && t.beendet ? t.handy === who.handy || old?.nr === u.basis || at >= t.zeit : !!u.wieder && at >= (t ? t.zeit : 0);
+      if (may) q.setTimer.run(family, u.id, 0, who.handy, at);
       return;
     }
-    if (t && (t.beendet || (t.handy !== who.handy && at < t.zeit))) return;
+    if (t && (t.beendet || (t.handy !== who.handy && at < t.zeit))) return;   // inzwischen hat sie jemand ausdrücklich fortgesetzt
     q.setTimer.run(family, u.id, 1, who.handy, at);
-    const old = q.get.get(family, RUNNING);
     if (old && !old.weg && L.runId(JSON.parse(old.daten)) === u.id) write(family, RUNNING, 'U', old.daten, 1, who.name, who, at, old.wann, now);
   }
 
@@ -217,23 +217,38 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
   function putTimer(family, c, sender, now) {
     const n = c.art === 'U' && clean('U', RUNNING, c.daten);
     if (!n) return false;
-    const who = { name: cleanName(c.von) || sender.name, handy: sender.handy }, at = timeOf(c.zeit, now), id = L.runId(n.data);
+    const who = { name: cleanName(c.von) || sender.name, handy: sender.handy }, id = L.runId(n.data);
     if (ended(family, id)) return true;   // das Handy erfährt es mit der Antwort (beendet)
-    const old = q.get.get(family, RUNNING), json = JSON.stringify(n.data);
+    const old = q.get.get(family, RUNNING);
+    let at = timeOf(c.zeit, now), d = n.data;
     if (old && !old.weg) {
       const o = JSON.parse(old.daten);
       if (L.runId(o) !== id) {
-        // Zwei Uhren zugleich: Die im Tagebuch läuft weiter. Ist es dasselbe Stillen, zählt der frühere Beginn.
-        if (!L.sameFeeding(o, n.data) || o.start <= n.data.start) return true;
-        const d = { running: o };
-        L.moveRunning(d, n.data.start);
-        write(family, RUNNING, 'U', JSON.stringify(d.running), 0, old.von, who, at, n.at, now);
-        return true;
+        // Zwei Uhren zugleich: Die im Tagebuch läuft weiter. Ist es dasselbe Stillen, gilt die, die früher begann.
+        if (!L.sameFeeding(o, d) || o.start <= d.start) return true;
+      } else if (old.nr !== c.basis && old.handy !== who.handy) {
+        // Beide haben an derselben Uhr etwas geändert, ohne voneinander zu wissen: korrigierter Beginn und Seite
+        // ergänzen sich; nur wenn beide dasselbe geändert haben, gilt das Spätere.
+        const mine = wins(old, c, who, at);
+        const from = !!d.id !== !!o.id ? (d.id ? d : o) : (mine ? d : o);
+        const side = !!d.side !== !!o.side ? d.side || o.side : (mine ? d : o).side;
+        d = clean('U', RUNNING, { id, start: from.start, side }).data;
+        at = Math.max(at, old.zeit);
       }
-      if (old.daten === json || !wins(old, c, who, at)) return true;
+      if (old.daten === JSON.stringify(d)) return true;
     }
-    write(family, RUNNING, 'U', json, 0, who.name, who, at, n.at, now);
+    write(family, RUNNING, 'U', JSON.stringify(d), 0, who.name, who, at, d.start, now);
     return true;
+  }
+
+  // Eintrag und Uhr gehören zusammen: Steht der fertige Eintrag schon da, läuft diese Uhr nicht mehr
+  function settle(family, who, now) {
+    const run = q.get.get(family, RUNNING);
+    if (!run || run.weg) return;
+    const id = L.runId(JSON.parse(run.daten)), e = q.get.get(family, 'uhr-' + id);
+    if (!e || e.weg) return;
+    q.setTimer.run(family, id, 1, who.handy, now);
+    write(family, RUNNING, 'U', run.daten, 1, who.name, who, now, run.wann, now);
   }
 
   return {
@@ -273,9 +288,17 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
       try {
         // Reihenfolge: zurückgenommene Uhren, Einträge, beendete Uhren, laufende Uhr
         for (const u of timers) if (u.an) decideTimer(family, u, who, now);
-        for (const c of aenderungen) if (!(c && c.id === RUNNING) && !apply(family, c, who, now) && c && typeof c.id === 'string') refused.push(c.id);
-        for (const u of timers) if (!u.an) decideTimer(family, u, who, now);
+        // „Rückgängig“ geht nur ganz: Läuft die Uhr nicht weiter, bleibt auch der Eintrag stehen …
+        const stays = new Set(timers.filter((u) => u.an && ended(family, u.id)).map((u) => 'uhr-' + u.id));
+        for (const c of aenderungen) {
+          if (c && (c.id === RUNNING || (c.weg && stays.has(c.id)))) continue;
+          if (!apply(family, c, who, now) && c && typeof c.id === 'string') refused.push(c.id);
+        }
+        // … und „Fertig“ auch: Gilt der Eintrag nicht, weil inzwischen jemand weiterstillt, läuft die Uhr weiter
+        const sent = new Set(aenderungen.filter((c) => c && !c.weg).map((c) => c.id));
+        for (const u of timers) if (!u.an && !(sent.has('uhr-' + u.id) && q.get.get(family, 'uhr-' + u.id)?.weg)) decideTimer(family, u, who, now);
         for (const c of aenderungen) if (c && c.id === RUNNING && !putTimer(family, c, who, now)) refused.push(RUNNING);
+        settle(family, who, now);
         const rows = q.since.all(family, seit, PAGE + 1);
         const more = rows.length > PAGE;
         if (more) rows.pop();

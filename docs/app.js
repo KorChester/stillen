@@ -4,7 +4,7 @@
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR;
   var VERSION = '1.3.0';
-  var BUILD = '1.3.0-6b243d8d';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var BUILD = '1.3.0-2ec30156';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -160,10 +160,12 @@
       renderAll();
       return false;
     }
+    var noted = store.getItem(G.KEY);
     try {
       remember(before, next);
       L.save(store, next, opts);
     } catch (e) {
+      try { if (noted !== null) store.setItem(G.KEY, noted); } catch (e2) { /* eine Notiz ohne Änderung gilt ohnehin nicht */ }
       showError(errorText(e));
       db = L.load(store).db;
       renderAll();
