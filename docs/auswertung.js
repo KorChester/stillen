@@ -5,9 +5,10 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich;
-  var BUILD = '1.3.0-6ee0d40d';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-6b243d8d';   // setzt werkzeuge/version.mjs
   var RELOAD_KEY = 'stillen.neu-laden';
   var VIEW_KEY = 'stillen.ansehen.v1';
+  var INSTEAD_KEY = 'stillen.ansehen.statt.v1';   // Code in der Adresse, für den ein neuerer eingetippt wurde
   var WET_GOAL = 6;           // Richtwert: etwa 6 nasse Windeln am Tag
   var EVERY = 30000;
 
@@ -42,10 +43,13 @@
   try { storage = window.localStorage; storage.getItem('x'); } catch (e) { storage = null; }
   var env = { storage: storage, fetch: window.fetch.bind(window), now: function () { return Date.now(); } };
 
+  var inApp = window.parent !== window;   // in der App liegt diese Seite in einem Fenster über der App
   var code = '';              // Ansehen-Code (leer = Daten dieses Handys)
   var db = null, von = {};
-  var days = 7, chosen = '';  // Zeitraum und angetippter Tag
-  var loadedAt = 0, busy = false, problem = '';
+  var days = 7, want = 7, loadedDays = 0;   // angezeigter, gewünschter und geladener Zeitraum
+  var chosen = '';            // angetippter Tag
+  var loadedAt = 0, shared = false, busy = false, again = false, problem = '';
+  var visibleSince = Date.now();
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -66,48 +70,78 @@
     return G.normCode(h.replace(/^.*=/, ''));
   }
 
-  function savedCode() {
-    try { return G.normCode(storage.getItem(VIEW_KEY)); } catch (e) { return ''; }
+  function saved(key) {
+    try { return G.normCode(storage.getItem(key)); } catch (e) { return ''; }
   }
 
-  function names() {
-    var st = storage ? G.load(storage) : null, out = {};
+  // Welcher Code gilt? Ein Symbol auf dem Home-Bildschirm bringt für immer den alten mit: Wurde dafür schon einmal ein
+  // neuer eingetippt, zählt der neue.
+  function currentCode() {
+    var c = codeFromAddress();
+    return c && c === saved(INSTEAD_KEY) && saved(VIEW_KEY) || c;
+  }
+
+  function names(st) {
+    var out = {};
     if (st) for (var id in st.stand) if (st.stand[id][2]) out[id] = st.stand[id][2];
     return out;
   }
 
+  function markRange(n) {
+    document.querySelectorAll('.range button').forEach(function (b) { b.setAttribute('aria-pressed', Number(b.getAttribute('data-days')) === n ? 'true' : 'false'); });
+  }
+
   function load() {
     if (!code) {
-      db = L.load(storage).db;
-      von = names();
-      loadedAt = Date.now();
+      var st = storage ? G.load(storage) : null;
+      db = storage ? L.load(storage).db : L.emptyDb();
+      von = names(st);
+      shared = !!st;
+      loadedAt = st ? st.letzter : Date.now();   // so weit reicht das gemeinsame Tagebuch auf diesem Handy
+      days = want;
       render();
       return;
     }
-    if (busy) return;
+    if (db) render();   // schon einmal die Zeiten auffrischen („vor 5 Min“), das Neue kommt gleich dazu
+    if (busy) { again = true; return; }
     busy = true;
-    var now = Date.now();
-    var d = new Date(now);
+    var span = want, asked = code;
+    var d = new Date();
     // ein Tag mehr als angezeigt: für den Abstand und für Stillzeiten über Mitternacht
-    var from = new Date(d.getFullYear(), d.getMonth(), d.getDate() - days - 1).getTime();
-    G.read(env, code, from).then(function (r) {
+    var from = new Date(d.getFullYear(), d.getMonth(), d.getDate() - span - 1).getTime();
+    G.read(env, asked, from).then(function (r) {
+      var more = again || code !== asked;
       busy = false;
+      again = false;
+      if (code !== asked) { load(); return; }   // inzwischen einen anderen Code eingegeben
       if (r.ok) {
         db = r.db;
         von = r.von;
         loadedAt = Date.now();
+        loadedDays = span;
+        if (want <= span) days = want;
         problem = '';
-        try { storage.setItem(VIEW_KEY, code); } catch (e) { /* dann eben beim nächsten Mal wieder über den QR-Code */ }
+        keepCode();
       } else if (r.error === 'code') {
         db = null;
-        try { storage.removeItem(VIEW_KEY); } catch (e) { /* egal */ }
+        try { if (saved(VIEW_KEY) === code) storage.removeItem(VIEW_KEY); } catch (e) { /* egal */ }
         ask('Dieser Code gilt nicht (mehr). Bitte nach dem aktuellen fragen.');
         return;
       } else {
         problem = r.error;
+        if (want > loadedDays && db) { want = days; markRange(days); }   // mehr Tage gibt es erst mit Netz
       }
       render();
+      if (more && r.ok) load();
     });
+  }
+
+  function keepCode() {
+    try {
+      storage.setItem(VIEW_KEY, code);
+      var a = codeFromAddress();
+      if (a && a !== code) storage.setItem(INSTEAD_KEY, a);
+    } catch (e) { /* dann eben beim nächsten Mal wieder über den QR-Code */ }
   }
 
   function ask(message) {
@@ -257,9 +291,12 @@
   function render() {
     var now = Date.now();
     var bar = $('error-bar');
-    var old = code && db && now - loadedAt > 3 * 60000;
-    if (code && problem && (!db || old)) {
-      bar.textContent = db ? 'Gerade ohne Verbindung. Stand: ' + L.whenText(loadedAt, now) + '.' : 'Keine Verbindung. Sobald das Internet wieder da ist, erscheint hier die Auswertung.';
+    var old = !!db && now - loadedAt > 3 * 60000;
+    // Aus der App heraus gleicht die App ab. Beim Öffnen kurz Zeit lassen, bevor hier „ohne Verbindung“ steht.
+    var cut = code ? !!problem && (!db || old) : shared && old && now - visibleSince > 20000;
+    if (cut) {
+      bar.textContent = !db ? 'Keine Verbindung. Sobald das Internet wieder da ist, erscheint hier die Auswertung.'
+        : loadedAt ? 'Gerade ohne Verbindung. Stand: ' + L.whenText(loadedAt, now) + '.' : 'Noch nicht mit den anderen abgeglichen.';
       bar.hidden = false;
     } else bar.hidden = true;
     if (!db) return;
@@ -272,7 +309,7 @@
     renderChart(all, now);
     renderList(all);
     renderTable(all);
-    setText($('foot'), 'Stand ' + L.clock(loadedAt) + (code ? ' · aktualisiert sich von selbst' : ''));
+    setText($('foot'), !loadedAt ? '' : 'Stand ' + (L.dateValue(loadedAt) === L.dateValue(now) ? L.clock(loadedAt) : L.whenText(loadedAt, now)) + (code ? ' · aktualisiert sich von selbst' : ''));
   }
 
   /* ---------- Bedienung ---------- */
@@ -316,10 +353,10 @@
   $('chart').addEventListener('pointerleave', function () { $('tip').hidden = true; });
   document.querySelectorAll('.range button').forEach(function (b) {
     b.addEventListener('click', function () {
-      days = Number(b.getAttribute('data-days'));
-      document.querySelectorAll('.range button').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
-      render();
-      if (code) load();
+      want = Number(b.getAttribute('data-days'));
+      markRange(want);
+      if (code && want <= loadedDays) { days = want; render(); }   // sonst bleibt die alte Ansicht, bis die Tage da sind
+      load();
     });
   });
   $('ask').addEventListener('submit', function (ev) {
@@ -330,23 +367,20 @@
     $('ask-note').textContent = '';
     load();
   });
-  window.addEventListener('hashchange', function () { var c = codeFromAddress(); if (c && c !== code) { code = c; db = null; load(); } });
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
-  window.addEventListener('online', load);
-  window.addEventListener('storage', function () { if (!code) load(); });
-  setInterval(function () { if (!document.hidden && $('ask').hidden) load(); }, EVERY);
+  // Steht hier „Code eingeben“, wartet die Seite auf die Eingabe
+  function wake() { if (!document.hidden && $('ask').hidden) load(); }
+  window.addEventListener('hashchange', function () { var c = currentCode(); if (c && c !== code) { code = c; db = null; loadedDays = 0; load(); } });
+  document.addEventListener('visibilitychange', function () { visibleSince = Date.now(); wake(); });
+  window.addEventListener('online', wake);
+  window.addEventListener('storage', function () { if (!code) wake(); });
+  setInterval(wake, EVERY);
 
-  code = codeFromAddress();
+  document.documentElement.classList.toggle('in-app', inApp);
+  code = inApp ? '' : currentCode();
   var here = storage ? L.load(storage).db : L.emptyDb();
-  var local = here.entries.length + here.diapers.length + here.bottles.length > 0 || !!here.running || (storage && !!G.load(storage));
-  if (!code && !local) code = savedCode();
+  var local = inApp || here.entries.length + here.diapers.length + here.bottles.length > 0 || !!here.running || (storage && !!G.load(storage));
+  if (!code && !local) code = saved(VIEW_KEY);
   $('back').hidden = !!code || !local;
-  // In der App liegt diese Seite in einem Fenster über der App: „Zurück“ schließt es
-  $('back').addEventListener('click', function (ev) {
-    if (window.parent === window) return;
-    ev.preventDefault();
-    try { window.parent.document.getElementById('dlg-stats').close(); } catch (e) { location.href = './'; }
-  });
   if (!code && !local) ask(''); else load();
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || /^(localhost|127\.0\.0\.1)$/.test(location.hostname))) {

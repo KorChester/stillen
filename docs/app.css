@@ -15,7 +15,7 @@
   --toast-accent: #f3a58f;
   --toast-edge: transparent;
   --chip-edge: rgba(120, 60, 40, 0.16);
-  --fassung: "1.3.0-6ee0d40d";
+  --fassung: "1.3.0-6b243d8d";
   --side-l: max(16px, env(safe-area-inset-left));
   --side-r: max(16px, env(safe-area-inset-right));
   /* Fenster von unten: höchstens 560 px breit und mittig. Der Abstand zur Aussparung (Handy quer)
@@ -109,7 +109,8 @@ svg .fill { fill: currentColor; stroke: none; }
   justify-content: space-between;
   min-height: 52px;
 }
-.top h1 { margin-right: auto; font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
+.top h1 { margin-right: auto; flex: none; font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
+.top h1:has(+ .who:not([hidden])) { margin-right: 0; }
 .top .icon-btn + .icon-btn { margin-left: 14px; }
 
 .icon-btn {
@@ -480,11 +481,15 @@ select {
 }
 
 /* Auswertung: füllt den ganzen Bildschirm, bleibt aber in der App (kein Seitenwechsel) */
-.stats-view { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; padding: env(safe-area-inset-top) 0 0; border: 0; background: var(--bg); overflow: hidden; }
-.stats-view iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); }
+.stats-view { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); border: 0; background: var(--bg); color: var(--text); overflow: hidden; }
+.stats-view[open] { display: flex; flex-direction: column; }
+.stats-bar { display: flex; flex: none; align-items: center; justify-content: space-between; width: 100%; max-width: 672px; min-height: 58px; margin: 0 auto; padding: 6px 16px 0; }
+.stats-bar h2 { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
+.stats-frame { flex: 1 1 auto; min-height: 0; }
+.stats-frame iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); }
 
 /* Familien-Code und Name */
-.code-input, #join-name {
+.code-input, .text-input, #join-name {
   display: block;
   width: 100%;
   min-height: 50px;
@@ -501,6 +506,29 @@ select {
 .code-input { font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .code-input::placeholder { color: var(--muted); font-weight: 400; opacity: 0.7; }
 #join-name::placeholder { color: var(--muted); opacity: 0.9; }
+/* Wer trägt ein? Oben neben dem Titel, ein Tipp öffnet die Auswahl */
+.who {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 42vw;
+  margin: 0 auto 0 8px;
+  padding: 0 8px;
+  border-radius: 12px;
+  color: var(--link);
+  font-size: 16px;
+  font-weight: 600;
+}
+.who span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.who svg { flex: none; }
+.who:active { background: var(--line); }
+.who:not([hidden]) ~ .icon-btn { flex: none; }
+.who-names { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.who-names .kind { min-height: 58px; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-other { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+.who-other .secondary { width: auto; }
 .names { margin-bottom: 4px; }
 .names .chip { min-width: 0; }
 .by { margin-top: -8px; font-size: 14px; color: var(--muted); }

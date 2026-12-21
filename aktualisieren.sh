@@ -21,9 +21,11 @@ SCHLECHT=0
 for PID in "${PIDS[@]}"; do wait "$PID" || SCHLECHT=1; done
 if [ "$SCHLECHT" != 0 ]; then echo "Browser-Tests fehlgeschlagen, nichts hochgeladen." >&2; exit 1; fi
 
-# Die App verweist auf den Familien-Server – der muss vorher laufen
-if ! curl -fsS --max-time 15 https://stillen.physiques-unlimited.de/gesund >/dev/null; then
-  echo "Der Familien-Server antwortet nicht (stillen.physiques-unlimited.de). Nichts hochgeladen." >&2
+# Die App verweist auf den Familien-Server – der muss laufen und dieselben Arten von Einträgen kennen
+SOLL=$(node -p "require('./docs/logic.js').SCHEMA")
+IST=$(curl -fsS --max-time 15 https://stillen.physiques-unlimited.de/gesund | sed -n 's/.*"stand":\([0-9]*\).*/\1/p' || true)
+if [ "$IST" != "$SOLL" ]; then
+  echo "Der Familien-Server antwortet nicht oder ist nicht auf demselben Stand (Server: ${IST:-keine Antwort}, App: $SOLL). Nichts hochgeladen." >&2
   exit 1
 fi
 

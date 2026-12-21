@@ -32,6 +32,7 @@ Mehrere Handys können dasselbe Tagebuch führen. Jedes Handy speichert weiter z
 
 - Einstellungen → „Mit Familien-Code verbinden“: Code eingeben und Namen wählen. Vorhandene Einträge wandern auf Wunsch mit.
 - „Jemanden dazuholen“ zeigt einen QR-Code zum Mitmachen, „Auswertung zeigen“ einen zum reinen Ansehen.
+- Oben neben „Stillen“ steht, wer gerade einträgt. Antippen und einen anderen Namen wählen, auch auf demselben Handy.
 - Ohne Familien-Code bleibt alles wie bisher nur auf dem Handy.
 
 ## Wo liegen die Daten?
@@ -49,8 +50,9 @@ Auf dem iPhone, im Speicher der Web-App. Nur mit Familien-Code zusätzlich auf d
   - `abgleich.js` gleicht mit dem Familien-Server ab, `qr.js` zeichnet QR-Codes, `auswertung.*` ist die Auswertungsseite
   - `mitmachen.html` entsteht automatisch aus `index.html` (Ziel der Einladung), nie von Hand ändern
 - `server/` – Familien-Server (Node mit eingebautem SQLite, keine fremden Pakete)
-  - `server.mjs` – Dienst und Befehle: `familie "Name"`, `familien`, `codes-neu <Nr>`, `epoche`
-  - `Dockerfile`, `compose.yaml` – so läuft er auf dem Server
+  - `server.mjs` – Dienst und Befehle: `familie "Name"`, `familien`, `namen <Nr> "Mama, Papa, Oma"`, `codes-neu <Nr>`, `zurueckholen <Datei>`
+  - `Dockerfile`, `compose.yaml` – so läuft er auf dem Server. Der Ordner `daten` muss dem Dienst gehören (Befehl steht in `compose.yaml`).
+  - Kommt in `logic.js` eine neue Art von Einträgen dazu (`SCHEMA`), zuerst den Server neu bauen, dann die App hochladen. `aktualisieren.sh` prüft das.
   - `daten/schluessel` (entsteht beim ersten Start, nie im Repo): ohne ihn gelten die Codes nicht mehr. Dann `codes-neu` ausführen und neu einladen; die Einträge bleiben erhalten.
 - `werkzeuge/` – Tests und Helfer
   - `test-logik.mjs` – Rechen- und Speicher-Tests
@@ -60,6 +62,7 @@ Auf dem iPhone, im Speicher der Web-App. Nur mit Familien-Code zusätzlich auf d
   - `version.mjs` – stempelt die Fassung in alle Dateien und die Prüfsummen in `sw.js`
   - `lieferung-pruefen.mjs` – prüft, ob online genau diese Dateien ausgeliefert werden
   - `online-pruefen.mjs` – probiert eine Adresse im echten Browser aus: laden, speichern, ohne Netz neu starten
+  - `einladung.mjs` – baut ein Blatt mit den beiden QR-Codes einer Familie (landet in `vorschau/`, nie im Repo)
   - `server.mjs` – kleiner Testserver, `symbole.mjs` – zeichnet die App-Symbole
 - `aktualisieren.sh` – alles in einem: testen, stempeln, zu GitHub hochladen, beide Adressen online nachprüfen
 - `vercel.json`, `.vercelignore` – Vercel zeigt nur den Ordner `docs/` und holt sich jede neue Fassung selbst von GitHub

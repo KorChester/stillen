@@ -4,7 +4,7 @@
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR;
   var VERSION = '1.3.0';
-  var BUILD = '1.3.0-6ee0d40d';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var BUILD = '1.3.0-6b243d8d';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -152,7 +152,7 @@
       showError('Speichern ist auf diesem Gerät gerade nicht möglich.');
       return undefined;
     }
-    var before = fam ? L.load(store).db : null;
+    var before = L.load(store).db;
     var next = L.load(store).db;
     var result = fn(next);
     if (!result) {
@@ -161,6 +161,7 @@
       return false;
     }
     try {
+      remember(before, next);
       L.save(store, next, opts);
     } catch (e) {
       showError(errorText(e));
@@ -169,7 +170,7 @@
       return undefined;
     }
     db = next;
-    if (before) remember(before, next);
+    syncSoon(200);
     clearError();
     renderAll();
     askPersist();
@@ -453,7 +454,7 @@
     var now = Date.now();
     var before = null;
     var entry = mutate(function (d) {
-      if (d.running) before = { start: d.running.start, side: d.running.side };
+      before = d.running;
       return L.stopRunning(d, now);
     });
     if (!entry) return;
@@ -672,9 +673,7 @@
     if (mode === 'running') {
       res = mutate(function (d) {
         if (!d.running || d.running.start !== original.start) { changedElsewhere = true; return false; }
-        if (d.running.start === r.start) return false;
-        d.running.start = r.start;
-        return true;
+        return L.moveRunning(d, r.start);
       });
     } else if (mode === 'new') {
       res = mutate(function (d) { return L.addEntry(d, { start: r.start, end: r.end, side: side }) || false; });
@@ -1085,15 +1084,14 @@
     fam = st ? { code: st.code, name: st.name } : null;
   }
 
-  // Merkt sich, was hier geändert oder gelöscht wurde, und gleicht gleich danach ab
+  // Merkt sich für die anderen Handys, was hier gleich geändert oder gelöscht wird. Geschieht vor dem Speichern des
+  // Eintrags: Klappt es nicht (Speicher voll), wird gar nichts geändert – sonst käme etwas Gelöschtes später zurück.
+  // Umgekehrt schadet eine Notiz ohne Änderung nicht. Auch nach dem Trennen, damit ein neues Verbinden nichts verliert.
   function remember(before, after) {
-    try {
-      var st = G.load(store);
-      if (!st) { fam = null; return; }
-      G.note(st, before, after, Date.now());
-      G.store(store, st);
-    } catch (e) { /* der Eintrag selbst ist gespeichert; der Abgleich findet ihn am Inhalt */ }
-    syncSoon(200);
+    var st = G.load(store, true);
+    if (!st) return;
+    G.note(st, before, after, Date.now());
+    try { G.store(store, st); } catch (e) { throw { code: 'quota' }; }
   }
 
   function syncSoon(ms) {
@@ -1102,12 +1100,15 @@
     syncTimer = setTimeout(syncNow, ms);
   }
 
+  function syncEnv() {
+    return { storage: store, fetch: window.fetch.bind(window), now: function () { return Date.now(); } };
+  }
+
   function syncNow() {
     if (!fam || !store) return Promise.resolve(null);
     if (syncing) { syncAgain = true; return Promise.resolve(null); }
     syncing = true;
-    var env = { storage: store, fetch: window.fetch.bind(window), now: function () { return Date.now(); } };
-    function run() { return G.sync(env); }
+    function run() { return G.sync(syncEnv()); }
     // Ist die App zweimal offen, gleicht immer nur ein Fenster ab
     var work = navigator.locks && navigator.locks.request
       ? navigator.locks.request('stillen-abgleich', { ifAvailable: true }, function (lock) { return lock ? run() : null; })
@@ -1144,6 +1145,11 @@
   function renderFamily() {
     show($('family-line'), !!fam);
     if (fam) setText($('family-line'), familyText());
+    show($('btn-who'), !!fam);
+    if (fam) {
+      setText($('who-now'), fam.name);
+      $('btn-who').setAttribute('aria-label', 'Es trägt ein: ' + fam.name + '. Wechseln');
+    }
     var expired = !!fam && syncError === 'code';   // alter Code: neu verbinden anbieten, Einladen ergibt keinen Sinn
     show($('family-off'), !fam || expired);
     show($('family-on'), !!fam);
@@ -1172,18 +1178,110 @@
     setPressed($('keep-no'), !yes);
   }
 
+  /* Namen zur Auswahl: die aus der Familie; solange der Server noch keine nennt, die üblichen */
+  var USUAL_NAMES = ['Mama', 'Papa', 'Oma', 'Opa'];
+
+  function nameButtons(box, cls, names, current, pick) {
+    box.textContent = '';
+    names.forEach(function (n) {
+      var b = el('button', cls, n);
+      b.type = 'button';
+      b.setAttribute('data-name', n);
+      setPressed(b, n === current);
+      b.addEventListener('click', function () { pick(n); });
+      box.appendChild(b);
+    });
+  }
+
+  // Schreibt jemand „oma“, obwohl es „Oma“ schon gibt, gilt die vorhandene Schreibweise
+  function tidyName(text, names) {
+    var n = G.cleanName(text);
+    var hit = names.filter(function (x) { return x.toLowerCase() === n.toLowerCase(); })[0];
+    return hit || n;
+  }
+
+  function familyNames() {
+    var st = fam ? G.load(store) : null;
+    var names = st && st.namen.length ? st.namen.slice() : USUAL_NAMES.slice();
+    if (fam && names.indexOf(fam.name) < 0) names.unshift(fam.name);
+    return names;
+  }
+
+  // Wer trägt ein? Ein Tipp auf den Namen genügt, geht auch ohne Netz.
+  function openWho() {
+    if (!fam) return;
+    hideToast();
+    nameButtons($('who-names'), 'kind', familyNames(), fam.name, switchName);
+    $('who-other').value = '';
+    setNote('who-note', '', false);
+    openDialog($('dlg-who'));
+  }
+
+  function switchName(name) {
+    if (!fam) return;
+    if (name !== fam.name) {
+      try {
+        var st = G.load(store);
+        if (!st) return;
+        st.name = name;
+        G.store(store, st);
+      } catch (e) {
+        setNote('who-note', 'Der Name konnte nicht gespeichert werden.', true);
+        return;
+      }
+      loadFamily();
+      toast('Ab jetzt trägt ' + name + ' ein');
+    }
+    closeDialog($('dlg-who'));
+    renderFamily();
+  }
+
+  function onWhoOther(ev) {
+    ev.preventDefault();
+    var name = tidyName($('who-other').value, familyNames());
+    if (!name) { setNote('who-note', 'Bitte einen Namen eintippen oder oben antippen.', true); return; }
+    switchName(name);
+  }
+
+  // Beim Verbinden: Sobald der Code vollständig ist, die Namen dieser Familie holen
+  var joinNames = USUAL_NAMES, askedCode = '';
+
+  function showJoinNames(names) {
+    if (!names.length) names = USUAL_NAMES;
+    if ($('join-names').firstChild && names.join('\n') === joinNames.join('\n')) return;   // nichts unter dem Finger austauschen
+    joinNames = names;
+    nameButtons($('join-names'), 'chip', joinNames, $('join-name').value.trim(), function (n) {
+      setJoinName(n);
+      setNote('join-note', '', false);
+    });
+  }
+
+  function lookUpNames() {
+    var code = G.normCode($('join-code').value.replace(/^.*[#=]/, ''));
+    if (!code || code === askedCode) return;
+    askedCode = code;
+    G.check(syncEnv(), code).then(function (r) {
+      if (askedCode !== code || !$('dlg-join').open) return;
+      if (!r.ok) { askedCode = ''; return; }
+      if (r.write && r.names.length) showJoinNames(r.names);
+    });
+  }
+
   function openJoin(code) {
     hideToast();
     var n = db.entries.length + db.diapers.length + db.bottles.length;
     joining = false;
     chooseKeep(true);
     $('join-code').value = code ? G.showCode(code) : '';
+    askedCode = '';
+    showJoinNames(fam ? familyNames() : USUAL_NAMES);
     setJoinName(fam ? fam.name : '');
     show($('join-keep'), n > 0 && !fam);
     setText($('join-keep-label'), 'Auf diesem Handy ' + (n === 1 ? 'steht schon 1 Eintrag' : 'stehen schon ' + n + ' Einträge') + '. Ins gemeinsame Tagebuch mitnehmen?');
     setNote('join-note', '', false);
     setText($('join-save'), 'Verbinden');
     openDialog($('dlg-join'));
+    lookUpNames();
   }
 
   function onJoin(ev) {
@@ -1191,14 +1289,13 @@
     if (joining || !store) return;
     // auch ein ganzer eingefügter Link ist in Ordnung
     var code = G.normCode($('join-code').value.replace(/^.*[#=]/, ''));
-    var name = $('join-name').value.trim().slice(0, 24);
+    var name = tidyName($('join-name').value, joinNames);
     if (!code) { setNote('join-note', 'Der Familien-Code hat 16 Zeichen, zum Beispiel ABCD-1234-EFGH-5678.', true); return; }
-    if (!name) { setNote('join-note', 'Bitte noch auswählen, wer hier einträgt.', true); return; }
+    if (!name) { setNote('join-note', 'Bitte noch ein Familienmitglied auswählen.', true); return; }
     joining = true;
     setText($('join-save'), 'Verbinde …');
     setNote('join-note', '', false);
-    var env = { storage: store, fetch: window.fetch.bind(window), now: function () { return Date.now(); } };
-    G.check(env, code).then(function (r) {
+    G.check(syncEnv(), code).then(function (r) {
       joining = false;
       setText($('join-save'), 'Verbinden');
       if (!$('dlg-join').open) return;
@@ -1207,9 +1304,11 @@
         return;
       }
       if (!r.write) { setNote('join-note', 'Das ist der Code nur zum Ansehen. Zum Eintragen braucht es den Familien-Code.', true); return; }
-      // War dieses Handy mit einem anderen Tagebuch verbunden? Dann nichts ungefragt vermischen.
-      var known = G.load(store);
-      if (known && known.familie && r.family && known.familie !== r.family && hasData() && $('join-keep').hidden) {
+      // Dieselbe Familie wie bisher (neuer Code, oder nach dem Trennen)? Dann geht es mit allem weiter, was noch nicht
+      // abgeglichen ist. War es ein anderes Tagebuch, nichts ungefragt vermischen.
+      var known = G.load(store, true);
+      var same = !!known && (known.code === code || (!!known.familie && known.familie === r.family));
+      if (known && known.familie && !same && hasData() && $('join-keep').hidden) {
         chooseKeep(false);
         show($('join-keep'), true);
         setNote('join-note', 'Das ist ein anderes Tagebuch als bisher. Bitte auswählen und noch einmal auf „Verbinden“ tippen.', true);
@@ -1223,7 +1322,7 @@
           empty.settings = db.settings;
           L.save(store, empty, { allowShrink: true });
         }
-        G.store(store, G.blank(code, name));
+        G.store(store, same && keepHere ? G.rejoin(known, code, name) : G.blank(code, name));
         if (joinCode) store.setItem(INVITE_KEY, joinCode);
       } catch (e) {
         setNote('join-note', 'Der Speicher ist voll. Bitte auf dem Handy etwas Platz schaffen.', true);
@@ -1242,7 +1341,7 @@
 
   function onLeave() {
     twoTap($('btn-leave'), 'Verbindung trennen', 'Wirklich trennen?', function () {
-      try { G.forget(store); } catch (e) { return; }
+      try { G.part(store); } catch (e) { return; }
       loadFamily();
       closeDialog($('dlg-settings'));
       refresh();
@@ -1322,8 +1421,8 @@
     var frame = document.createElement('iframe');
     frame.title = 'Auswertung';
     frame.src = 'auswertung.html';
-    $('dlg-stats').textContent = '';
-    $('dlg-stats').appendChild(frame);
+    $('stats-frame').textContent = '';
+    $('stats-frame').appendChild(frame);
     openDialog($('dlg-stats'));
   }
 
@@ -1630,21 +1729,25 @@
     });
 
     $('btn-stats').addEventListener('click', openStats);
+    $('stats-close').addEventListener('click', function () { closeDialog($('dlg-stats')); });
     $('dlg-stats').addEventListener('close', function () {
-      $('dlg-stats').textContent = '';
+      $('stats-frame').textContent = '';
       afterDialogClosed();
       refresh();
     });
     $('btn-join').addEventListener('click', function () { closeDialog($('dlg-settings')); openJoin(joinCode); });
+    $('btn-who').addEventListener('click', openWho);
+    $('who-form').addEventListener('submit', onWhoOther);
+    $('who-cancel').addEventListener('click', function () { closeDialog($('dlg-who')); });
+    $('dlg-who').addEventListener('click', closeOnBackdrop);
+    $('dlg-who').addEventListener('close', afterDialogClosed);
+    $('join-code').addEventListener('input', lookUpNames);
     $('btn-invite').addEventListener('click', function () { openShare(false); });
     $('btn-share').addEventListener('click', function () { openShare(true); });
     $('btn-leave').addEventListener('click', onLeave);
     $('join-form').addEventListener('submit', onJoin);
     $('join-cancel').addEventListener('click', function () { closeDialog($('dlg-join')); });
     $('join-name').addEventListener('input', pressNames);
-    document.querySelectorAll('#join-form [data-name]').forEach(function (b) {
-      b.addEventListener('click', function () { setJoinName(b.getAttribute('data-name')); setNote('join-note', '', false); });
-    });
     ['keep-yes', 'keep-no'].forEach(function (id) {
       $(id).addEventListener('click', function () { chooseKeep(id === 'keep-yes'); });
     });
@@ -1655,7 +1758,9 @@
     $('dlg-share').addEventListener('click', closeOnBackdrop);
     $('dlg-share').addEventListener('close', afterDialogClosed);
     window.addEventListener('online', function () { syncSoon(0); });
-    setInterval(function () { if (!document.hidden) syncSoon(0); }, SYNC_EVERY);
+    // Gilt der Code nicht mehr, genügt es, alle paar Minuten nachzusehen
+    var beats = 0;
+    setInterval(function () { beats++; if (!document.hidden && (syncError !== 'code' || beats % 20 === 0)) syncSoon(0); }, SYNC_EVERY);
 
     $('set-close').addEventListener('click', function () { closeDialog($('dlg-settings')); });
     $('set-target').addEventListener('change', onTargetChange);

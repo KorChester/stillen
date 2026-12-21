@@ -5,8 +5,10 @@
 //   node server/server.mjs                     Dienst starten
 //   node server/server.mjs familie "Name"      neue Familie anlegen, zeigt die beiden Codes (nur dieses eine Mal)
 //   node server/server.mjs familien            Familien auflisten (ohne Codes)
+//   node server/server.mjs namen <Nr> "A, B"   Namen, die beim Verbinden zur Auswahl stehen (neue kommen von selbst dazu)
 //   node server/server.mjs codes-neu <Nr>      neue Codes ausgeben, die alten gelten sofort nicht mehr
-//   node server/server.mjs epoche              nach dem Zurückspielen einer Sicherung: Handys gleichen alles neu ab
+//   node server/server.mjs zurueckholen <Datei> eine Sicherung zurückspielen (Dienst vorher anhalten). Die Handys
+//                                              gleichen danach alles neu ab; was sie seither eingetragen haben, bleibt.
 //
 // Zwei Codes je Familie: Mit dem einen darf man eintragen, mit dem anderen nur ansehen. In der Datenbank stehen nur
 // Prüfsummen der Codes, gebildet mit einem geheimen Schlüssel aus einer eigenen Datei (daten/schluessel). Wer nur die
@@ -28,8 +30,11 @@ const L = require(process.env.STILLEN_LOGIK || path.join(HERE, '..', 'docs', 'lo
 const MAX_BODY = 2 * 1024 * 1024;
 const MAX_CHANGES = 1000;   // je Anfrage
 const PAGE = 2000;          // Einträge je Antwort
+const MAX_SHOWN = 5000;     // Einträge für die Auswertung (30 Tage sind etwa 700)
+const MAX_PER_DAY = 20000;  // Änderungen je Familie und Tag – nur damit ein Fehler nie die Festplatte füllt
 const RUNNING = '_uhr';     // die laufende Uhr ist ein eigener Datensatz
 const ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const TIMER_RE = /^[0-9a-z]{1,12}$/;
 const ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';   // ohne I, L, O, U – leicht abzutippen
 
 /* ---------- Codes ---------- */
@@ -60,6 +65,16 @@ export function loadSecret(file) {
   return Buffer.from(hex, 'hex');
 }
 
+const MAX_NAMES = 12;
+const USUAL_NAMES = ['Mama', 'Papa', 'Oma', 'Opa'];
+export const cleanName = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24).trim();
+const sameName = (a, b) => a.toLocaleLowerCase('de') === b.toLocaleLowerCase('de');
+const cleanNames = (list) => {
+  const out = [];
+  for (const n of list.map(cleanName)) if (n && !out.some((x) => sameName(x, n)) && out.length < MAX_NAMES) out.push(n);
+  return out;
+};
+
 /* ---------- Datenbank ---------- */
 
 export function openStore(file, secret = crypto.randomBytes(32)) {
@@ -75,13 +90,17 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
   db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS angaben (name TEXT PRIMARY KEY, wert TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS familie (
-      nr INTEGER PRIMARY KEY, name TEXT NOT NULL, schreiben TEXT NOT NULL UNIQUE, lesen TEXT NOT NULL UNIQUE, erstellt INTEGER NOT NULL) STRICT;
+      nr INTEGER PRIMARY KEY, name TEXT NOT NULL, schreiben TEXT NOT NULL UNIQUE, lesen TEXT NOT NULL UNIQUE, erstellt INTEGER NOT NULL,
+      namen TEXT NOT NULL DEFAULT '${JSON.stringify(USUAL_NAMES)}') STRICT;
     CREATE TABLE IF NOT EXISTS verlauf (
       nr INTEGER PRIMARY KEY AUTOINCREMENT, familie INTEGER NOT NULL REFERENCES familie(nr), id TEXT NOT NULL, art TEXT NOT NULL,
-      daten TEXT, weg INTEGER NOT NULL, wer TEXT NOT NULL, zeit INTEGER NOT NULL, eingang INTEGER NOT NULL) STRICT;
+      daten TEXT, weg INTEGER NOT NULL, wer TEXT NOT NULL, handy TEXT NOT NULL, zeit INTEGER NOT NULL, eingang INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS eintrag (
       familie INTEGER NOT NULL REFERENCES familie(nr), id TEXT NOT NULL, art TEXT NOT NULL, daten TEXT NOT NULL, weg INTEGER NOT NULL,
-      von TEXT NOT NULL, zeit INTEGER NOT NULL, wann INTEGER NOT NULL, nr INTEGER NOT NULL, PRIMARY KEY (familie, id)) STRICT, WITHOUT ROWID;
+      von TEXT NOT NULL, handy TEXT NOT NULL, zeit INTEGER NOT NULL, wann INTEGER NOT NULL, nr INTEGER NOT NULL, PRIMARY KEY (familie, id)) STRICT, WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS uhr (
+      familie INTEGER NOT NULL REFERENCES familie(nr), id TEXT NOT NULL, beendet INTEGER NOT NULL, handy TEXT NOT NULL, zeit INTEGER NOT NULL,
+      PRIMARY KEY (familie, id)) STRICT, WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS eintrag_nr ON eintrag (familie, nr);
     CREATE INDEX IF NOT EXISTS eintrag_wann ON eintrag (familie, wann);`);
   db.prepare("INSERT OR IGNORE INTO angaben VALUES ('epoche', ?)").run(crypto.randomUUID());
@@ -89,16 +108,23 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
   const q = {
     epoch: db.prepare("SELECT wert FROM angaben WHERE name = 'epoche'"),
     setEpoch: db.prepare("UPDATE angaben SET wert = ? WHERE name = 'epoche'"),
-    byCode: db.prepare('SELECT nr, name, schreiben = ? AS darf FROM familie WHERE schreiben = ? OR lesen = ?'),
+    byCode: db.prepare('SELECT nr, name, namen, schreiben = ? AS darf FROM familie WHERE schreiben = ? OR lesen = ?'),
     addFamily: db.prepare('INSERT INTO familie (name, schreiben, lesen, erstellt) VALUES (?, ?, ?, ?)'),
+    names: db.prepare('SELECT namen FROM familie WHERE nr = ?'),
+    setNames: db.prepare('UPDATE familie SET namen = ? WHERE nr = ?'),
     newCodes: db.prepare('UPDATE familie SET schreiben = ?, lesen = ? WHERE nr = ?'),
-    families: db.prepare('SELECT f.nr, f.name, f.erstellt, (SELECT count(*) FROM eintrag e WHERE e.familie = f.nr AND e.weg = 0) AS eintraege FROM familie f ORDER BY f.nr'),
+    families: db.prepare('SELECT f.nr, f.name, f.namen, f.erstellt, (SELECT count(*) FROM eintrag e WHERE e.familie = f.nr AND e.weg = 0) AS eintraege FROM familie f ORDER BY f.nr'),
     get: db.prepare('SELECT * FROM eintrag WHERE familie = ? AND id = ?'),
-    log: db.prepare('INSERT INTO verlauf (familie, id, art, daten, weg, wer, zeit, eingang) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
-    put: db.prepare(`INSERT INTO eintrag (familie, id, art, daten, weg, von, zeit, wann, nr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (familie, id) DO UPDATE SET art = excluded.art, daten = excluded.daten, weg = excluded.weg, zeit = excluded.zeit, wann = excluded.wann, nr = excluded.nr`),
+    log: db.prepare('INSERT INTO verlauf (familie, id, art, daten, weg, wer, handy, zeit, eingang) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    put: db.prepare(`INSERT INTO eintrag (familie, id, art, daten, weg, von, handy, zeit, wann, nr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (familie, id) DO UPDATE SET art = excluded.art, daten = excluded.daten, weg = excluded.weg, von = excluded.von, handy = excluded.handy,
+        zeit = excluded.zeit, wann = excluded.wann, nr = excluded.nr`),
+    timer: db.prepare('SELECT * FROM uhr WHERE familie = ? AND id = ?'),
+    setTimer: db.prepare(`INSERT INTO uhr (familie, id, beendet, handy, zeit) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (familie, id) DO UPDATE SET beendet = excluded.beendet, handy = excluded.handy, zeit = excluded.zeit`),
     since: db.prepare('SELECT * FROM eintrag WHERE familie = ? AND nr > ? ORDER BY nr LIMIT ?'),
-    from: db.prepare('SELECT * FROM eintrag WHERE familie = ? AND weg = 0 AND (wann >= ? OR id = ?) ORDER BY wann'),
+    from: db.prepare(`SELECT * FROM eintrag WHERE familie = ? AND weg = 0 AND wann >= ? ORDER BY wann DESC LIMIT ${MAX_SHOWN}`),
+    newest: db.prepare('SELECT * FROM eintrag WHERE familie = ? AND weg = 0 AND art = ? ORDER BY wann DESC LIMIT 1'),
     max: db.prepare('SELECT coalesce(max(nr), 0) AS n FROM eintrag WHERE familie = ?')
   };
 
@@ -117,29 +143,96 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
     return null;
   }
 
-  const out = (r) => ({ id: r.id, art: r.art, daten: r.weg ? null : JSON.parse(r.daten), weg: !!r.weg, von: r.von, nr: r.nr });
+  // Wer zum ersten Mal etwas einträgt, steht danach auch bei den anderen zur Auswahl
+  function learnName(family, name) {
+    if (!name) return;
+    const known = JSON.parse(q.names.get(family).namen);
+    const next = cleanNames([...known, name]);
+    if (next.length > known.length) q.setNames.run(JSON.stringify(next), family);
+  }
 
-  // Eine Änderung übernehmen. Regel bei Überschneidungen: Kannte das Handy den letzten Stand (basis), gilt seine
-  // Änderung. Sonst gewinnt, wer zuletzt geändert hat.
-  function apply(family, c, name, now) {
-    if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !ID_RE.test(c.id)) return false;
-    const old = q.get.get(family, c.id);
-    const at = Math.min(now, Math.max(0, Number.isFinite(c.zeit) ? Math.round(c.zeit) : 0));
+  // „wann geändert“ geht mit, damit die Handys nach dem Zurückspielen einer Sicherung wissen, wer die neuere Fassung hat.
+  // Bei einer beendeten Uhr steht dabei, welche es war.
+  const out = (r) => ({ id: r.id, art: r.art, daten: r.weg && r.id !== RUNNING ? null : JSON.parse(r.daten), weg: !!r.weg, von: r.von, zeit: r.zeit, nr: r.nr });
+
+  const budget = { day: 0, used: new Map() };
+  function write(family, id, art, json, weg, von, who, at, wann, now) {
+    const day = Math.floor(now / 86400000), n = (budget.day === day && budget.used.get(family)) || 0;
+    if (budget.day !== day) { budget.day = day; budget.used.clear(); }
+    if (n >= MAX_PER_DAY) throw new Error('Familie ' + family + ': ungewöhnlich viele Änderungen an einem Tag');
+    budget.used.set(family, n + 1);
+    const { lastInsertRowid } = q.log.run(family, id, art, json, weg, who.name, who.handy, at, now);
+    q.put.run(family, id, art, json, weg, von, who.handy, at, wann, Number(lastInsertRowid));
+    learnName(family, who.name);
+  }
+
+  const timeOf = (z, now) => Math.min(now, Math.max(0, Number.isFinite(z) ? Math.round(z) : 0));
+
+  // Regel bei Überschneidungen: Kannte das Handy den letzten Stand (basis) oder stammt er von ihm selbst (nur die
+  // Antwort ging verloren), gilt seine Änderung. Sonst gewinnt, wer zuletzt geändert hat; ohne Zeitangabe bleibt es, wie es ist.
+  const wins = (old, c, who, at) => old.nr === c.basis || (who.handy !== '' && old.handy === who.handy) || (at > 0 && at >= old.zeit);
+
+  const ended = (family, id) => { const t = q.timer.get(family, id); return !!t && !!t.beendet; };
+
+  // Einen Eintrag übernehmen. false = unbrauchbar
+  function apply(family, c, sender, now) {
+    if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !ID_RE.test(c.id) || c.id === RUNNING) return false;
+    // Wer hat es eingetragen? Auf einem Handy können mehrere eintragen, auch ohne Netz nacheinander.
+    const who = { name: cleanName(c.von) || sender.name, handy: sender.handy };
+    const old = q.get.get(family, c.id), at = timeOf(c.zeit, now);
     if (c.weg) {
-      if (!old || old.weg) return true;
-      if (old.nr !== c.basis && at < old.zeit) return true;
-      const { lastInsertRowid } = q.log.run(family, c.id, old.art, null, 1, name, at, now);
-      q.put.run(family, c.id, old.art, old.daten, 1, old.von, at, old.wann, Number(lastInsertRowid));
+      if (old && (old.weg || !wins(old, c, who, at))) return true;
+      // Auch Unbekanntes als gelöscht vermerken: Nach dem Zurückholen einer Sicherung könnte es ein anderes Handy noch haben
+      if (old) write(family, c.id, old.art, old.daten, 1, old.von, who, at, old.wann, now);
+      else write(family, c.id, '', 'null', 1, who.name, who, at, 0, now);
       return true;
     }
-    if ((c.id === RUNNING) !== (c.art === 'U') || (old && old.art !== c.art)) return false;
+    if (c.art === 'U' || (old && old.art && old.art !== c.art)) return false;
     const n = clean(c.art, c.id, c.daten);
     if (!n) return false;
     const json = JSON.stringify(n.data);
     if (old && !old.weg && old.daten === json) return true;
-    if (old && old.nr !== c.basis && at < old.zeit) return true;
-    const { lastInsertRowid } = q.log.run(family, c.id, c.art, json, 0, name, at, now);
-    q.put.run(family, c.id, c.art, json, 0, old && c.id !== RUNNING ? old.von : name, at, n.at, Number(lastInsertRowid));
+    // Tippt jemand auf „Fertig“, ohne zu wissen, dass ein anderer diese Uhr schon beendet hat, bleibt es beim ersten Mal
+    if (old && !c.basis && old.handy !== who.handy && c.id.startsWith('uhr-') && ended(family, c.id.slice(4))) return true;
+    if (old && !wins(old, c, who, at)) return true;
+    write(family, c.id, c.art, json, 0, old ? old.von : who.name, who, at, n.at, now);
+    return true;
+  }
+
+  // Die Uhr: Jede hat eine feste Kennung. Beendet bleibt beendet – außer jemand nimmt es ausdrücklich zurück.
+  function decideTimer(family, u, sender, now) {
+    const who = { name: cleanName(u.von) || sender.name, handy: sender.handy }, at = timeOf(u.zeit, now);
+    const t = q.timer.get(family, u.id);
+    if (u.an) {
+      if (t && t.beendet && (t.handy === who.handy || at >= t.zeit)) q.setTimer.run(family, u.id, 0, who.handy, at);
+      return;
+    }
+    if (t && (t.beendet || (t.handy !== who.handy && at < t.zeit))) return;
+    q.setTimer.run(family, u.id, 1, who.handy, at);
+    const old = q.get.get(family, RUNNING);
+    if (old && !old.weg && L.runId(JSON.parse(old.daten)) === u.id) write(family, RUNNING, 'U', old.daten, 1, who.name, who, at, old.wann, now);
+  }
+
+  // Eine Uhr läuft auf einem Handy. false = unbrauchbar
+  function putTimer(family, c, sender, now) {
+    const n = c.art === 'U' && clean('U', RUNNING, c.daten);
+    if (!n) return false;
+    const who = { name: cleanName(c.von) || sender.name, handy: sender.handy }, at = timeOf(c.zeit, now), id = L.runId(n.data);
+    if (ended(family, id)) return true;   // das Handy erfährt es mit der Antwort (beendet)
+    const old = q.get.get(family, RUNNING), json = JSON.stringify(n.data);
+    if (old && !old.weg) {
+      const o = JSON.parse(old.daten);
+      if (L.runId(o) !== id) {
+        // Zwei Uhren zugleich: Die im Tagebuch läuft weiter. Ist es dasselbe Stillen, zählt der frühere Beginn.
+        if (!L.sameFeeding(o, n.data) || o.start <= n.data.start) return true;
+        const d = { running: o };
+        L.moveRunning(d, n.data.start);
+        write(family, RUNNING, 'U', JSON.stringify(d.running), 0, old.von, who, at, n.at, now);
+        return true;
+      }
+      if (old.daten === json || !wins(old, c, who, at)) return true;
+    }
+    write(family, RUNNING, 'U', json, 0, who.name, who, at, n.at, now);
     return true;
   }
 
@@ -152,49 +245,66 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
       if (!c) return null;
       const h = codeHash(c);
       const f = q.byCode.get(h, h, h);
-      return f ? { nr: f.nr, name: f.name, write: !!f.darf, read: f.darf ? readCode(c) : '', mark: familyMark(f.nr) } : null;
+      return f ? { nr: f.nr, name: f.name, write: !!f.darf, read: f.darf ? readCode(c) : '', mark: familyMark(f.nr), names: f.darf ? JSON.parse(f.namen) : [] } : null;
     },
     addFamily(name) {
       const p = newPair();
       const r = q.addFamily.run(String(name || 'Familie').slice(0, 40), codeHash(p.code), codeHash(p.read), Date.now());
       return { nr: Number(r.lastInsertRowid), ...p };
     },
+    setNames(nr, list) {
+      const names = cleanNames(list);
+      return q.setNames.run(JSON.stringify(names), nr).changes ? names : null;
+    },
+    names: (nr) => JSON.parse(q.names.get(nr).namen),
     renewCodes(nr) {
       const p = newPair();
       return q.newCodes.run(codeHash(p.code), codeHash(p.read), nr).changes ? p : null;
     },
     families: () => q.families.all(),
-    sync(family, { seit = 0, epoche = '', name = '', aenderungen = [] }, now = Date.now()) {
+    sync(family, { seit = 0, epoche = '', name = '', handy = '', aenderungen = [], uhren = [], laeuft = '' }, now = Date.now()) {
       const epoch = q.epoch.get().wert;
       const max = q.max.get(family).n;
       // Andere Datenbank als beim letzten Mal (oder das Handy ist weiter als wir): von vorn abgleichen
-      if (seit > 0 && (epoche !== epoch || seit > max)) return { epoche: epoch, vonVorn: true, nr: 0, eintraege: [], abgelehnt: [], mehr: false };
-      const refused = [], touched = new Map();
+      if ((epoche && epoche !== epoch) || seit > max) return { epoche: epoch, vonVorn: true, nr: 0, eintraege: [], abgelehnt: [], beendet: false, mehr: false };
+      const refused = [], touched = new Map(), who = { name, handy };
+      const timers = uhren.filter((u) => u && typeof u === 'object' && typeof u.id === 'string' && TIMER_RE.test(u.id)).slice(0, 100);
       db.exec('BEGIN IMMEDIATE');
       try {
-        for (const c of aenderungen) {
-          if (!apply(family, c, name, now)) { if (c && typeof c.id === 'string') refused.push(c.id); }
-        }
+        // Reihenfolge: zurückgenommene Uhren, Einträge, beendete Uhren, laufende Uhr
+        for (const u of timers) if (u.an) decideTimer(family, u, who, now);
+        for (const c of aenderungen) if (!(c && c.id === RUNNING) && !apply(family, c, who, now) && c && typeof c.id === 'string') refused.push(c.id);
+        for (const u of timers) if (!u.an) decideTimer(family, u, who, now);
+        for (const c of aenderungen) if (c && c.id === RUNNING && !putTimer(family, c, who, now)) refused.push(RUNNING);
         const rows = q.since.all(family, seit, PAGE + 1);
         const more = rows.length > PAGE;
         if (more) rows.pop();
         for (const r of rows) touched.set(r.id, out(r));
         // Zu allem, was das Handy geschickt hat, immer den gültigen Stand zurückgeben – auch wenn es verloren hat
-        for (const c of aenderungen) {
+        for (const c of timers.length ? [...aenderungen, { id: RUNNING }] : aenderungen) {
           if (!c || touched.has(c.id) || typeof c.id !== 'string') continue;
           const r = q.get.get(family, c.id);
           if (r) touched.set(c.id, out(r));
-          else if (c.weg) touched.set(c.id, { id: c.id, art: c.art || '', daten: null, weg: true, von: '', nr: 0 });
         }
+        // Läuft auf dem Handy eine Uhr, die längst jemand beendet hat?
+        const over = laeuft !== '' && ended(family, laeuft);
         db.exec('COMMIT');
         const nr = rows.length ? rows[rows.length - 1].nr : seit;
-        return { epoche: epoch, nr, eintraege: [...touched.values()], abgelehnt: refused, mehr: more };
+        return { epoche: epoch, nr, eintraege: [...touched.values()], abgelehnt: refused, beendet: over, mehr: more };
       } catch (e) {
         db.exec('ROLLBACK');
         throw e;
       }
     },
-    since: (family, from) => ({ epoche: q.epoch.get().wert, eintraege: q.from.all(family, from, RUNNING).map(out) }),
+    // Für die Auswertung: alles ab einem Zeitpunkt, dazu die laufende Uhr und von jeder Art das Neueste, auch wenn es älter ist
+    since(family, from) {
+      const rows = new Map(q.from.all(family, from).map((r) => [r.id, r]));
+      for (const art of ['S', 'W', 'P']) { const r = q.newest.get(family, art); if (r) rows.set(r.id, r); }
+      const run = q.get.get(family, RUNNING);
+      if (run && !run.weg) rows.set(RUNNING, run); else rows.delete(RUNNING);
+      return { epoche: q.epoch.get().wert, eintraege: [...rows.values()].map(out) };
+    },
+    intact: () => db.prepare('PRAGMA quick_check(1)').get().quick_check === 'ok',
     backup(dir, keep = 14) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const name = `stillen-${new Date().toISOString().slice(0, 10)}.sqlite`;
@@ -212,12 +322,12 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
 
 /* ---------- Dienst ---------- */
 
-export function createServer(store, { origins = [], proxy = false, perMinute = 240, failures = 20 } = {}) {
-  const hits = new Map(), misses = new Map();
+// Anfragen sind je Anschluss begrenzt. Falsche Codes zählen dabei wie richtige und sperren niemanden aus: Bei 80 Bit
+// hilft Durchprobieren nicht, und im selben Haushalt kann noch ein Handy mit einem alten Code nachfragen.
+export function createServer(store, { origins = [], proxy = false, perMinute = 240, healthy = () => true } = {}) {
+  const hits = new Map();
   const sweep = setInterval(() => { hits.clear(); }, 60000);
-  const sweep2 = setInterval(() => { misses.clear(); }, 600000);
-  sweep.unref(); sweep2.unref();
-  const count = (map, key) => { const n = (map.get(key) || 0) + 1; map.set(key, n); return n; };
+  sweep.unref();
 
   const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin || '';
@@ -237,21 +347,23 @@ export function createServer(store, { origins = [], proxy = false, perMinute = 2
         res.writeHead(204, { ...headers, 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '86400' });
         return res.end();
       }
-      if (req.method === 'GET' && url.pathname === '/gesund') { store.epoch(); return send(200, { ok: true }); }
+      if (req.method === 'GET' && url.pathname === '/gesund') { store.epoch(); return healthy() ? send(200, { ok: true, stand: L.SCHEMA }) : send(500, { fehler: 'datenbank' }); }
       const known = (req.method === 'POST' && url.pathname === '/abgleich') || (req.method === 'GET' && url.pathname === '/stand');
       if (!known) return send(404, { fehler: 'nicht-gefunden' });
+      if (!healthy()) return send(503, { fehler: 'datenbank' });   // beschädigt: nichts mehr schreiben, die Handys behalten alles bei sich
 
       const forwarded = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
       let ip = (proxy && forwarded) || req.socket.remoteAddress || '';
       if (ip.includes(':') && !ip.startsWith('::ffff:')) ip = ip.split(':').slice(0, 4).join(':');   // IPv6: ein Anschluss hat unzählige Adressen
-      if (count(hits, ip) > perMinute || (misses.get(ip) || 0) >= failures) return send(429, { fehler: 'zu-viele-anfragen' });
+      hits.set(ip, (hits.get(ip) || 0) + 1);
+      if (hits.get(ip) > perMinute) return send(429, { fehler: 'zu-viele-anfragen' });
       const m = /^Bearer (.{1,40})$/.exec(req.headers.authorization || '');
       const family = m && store.find(m[1]);
-      if (!family) { count(misses, ip); return send(401, { fehler: 'code' }); }
+      if (!family) return send(401, { fehler: 'code' });
 
       if (req.method === 'GET') {
         const from = Number(url.searchParams.get('ab') || 0);
-        return send(200, { ...store.since(family.nr, Number.isFinite(from) ? from : 0), jetzt: Date.now(), schreiben: family.write, ansehen: family.read, familie: family.mark });
+        return send(200, { ...store.since(family.nr, Number.isFinite(from) ? from : 0), jetzt: Date.now(), schreiben: family.write, ansehen: family.read, familie: family.mark, namen: family.names });
       }
       if (!family.write) return send(403, { fehler: 'nur-ansehen' });
       const chunks = [];
@@ -263,10 +375,10 @@ export function createServer(store, { origins = [], proxy = false, perMinute = 2
       }
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return send(400, { fehler: 'kein-json' }); }
-      if (!body || typeof body !== 'object' || !Array.isArray(body.aenderungen) || body.aenderungen.length > MAX_CHANGES) return send(400, { fehler: 'aufbau' });
+      if (!body || typeof body !== 'object' || !Array.isArray(body.aenderungen) || body.aenderungen.length > MAX_CHANGES || (body.uhren !== undefined && !Array.isArray(body.uhren))) return send(400, { fehler: 'aufbau' });
       const seit = Number.isSafeInteger(body.seit) && body.seit > 0 ? body.seit : 0;
-      const name = String(body.name || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 24);
-      return send(200, { ...store.sync(family.nr, { seit, epoche: String(body.epoche || ''), name, aenderungen: body.aenderungen }), ansehen: family.read, familie: family.mark, jetzt: Date.now() });
+      const answer = store.sync(family.nr, { seit, epoche: String(body.epoche || ''), name: cleanName(body.name), handy: ID_RE.test(body.handy) ? String(body.handy) : '', aenderungen: body.aenderungen, uhren: body.uhren, laeuft: TIMER_RE.test(body.laeuft) ? String(body.laeuft) : '' });
+      return send(200, { ...answer, ansehen: family.read, familie: family.mark, namen: store.names(family.nr), jetzt: Date.now() });
     } catch (e) {
       console.error(new Date().toISOString(), 'Fehler:', e.message);
       if (!res.headersSent) send(500, { fehler: 'intern' }); else res.end();
@@ -274,31 +386,69 @@ export function createServer(store, { origins = [], proxy = false, perMinute = 2
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
-  server.on('close', () => { clearInterval(sweep); clearInterval(sweep2); });
+  server.on('close', () => clearInterval(sweep));
   return server;
+}
+
+// Eine Sicherung zurückspielen. Der bisherige Stand bleibt daneben liegen. Reste der alten Datenbank (-wal, -shm) müssen
+// mit weg, sonst mischt SQLite sie in die Sicherung.
+export function restore(file, from, secret) {
+  if (path.resolve(from) === path.resolve(file)) throw new Error('Das ist die Datenbank selbst, keine Sicherung');
+  if (!fs.existsSync(from)) throw new Error('Diese Datei gibt es nicht: ' + from);
+  fs.rmSync(file + '.neu', { force: true });
+  const src = new DatabaseSync(from);
+  let families;
+  try {
+    if (src.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') throw new Error('Die Sicherung ist beschädigt');
+    families = src.prepare('SELECT count(*) AS n FROM familie').get().n;
+    src.prepare('VACUUM INTO ?').run(file + '.neu');
+  } finally { src.close(); }
+  const aside = `${file}.vorher-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`;
+  for (const end of ['', '-wal', '-shm']) if (fs.existsSync(file + end)) fs.renameSync(file + end, aside + end);
+  fs.renameSync(file + '.neu', file);
+  const store = openStore(file, secret);
+  store.renewEpoch();
+  store.close();
+  return { families, aside: path.basename(aside) };
 }
 
 /* ---------- Aufruf ---------- */
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.umask(0o077);   // Datenbank, Schlüssel und Sicherungen sind nur für diesen Dienst lesbar
   const dir = process.env.STILLEN_DATEN || path.join(HERE, 'daten');
-  const store = openStore(path.join(dir, 'stillen.sqlite'), loadSecret(path.join(dir, 'schluessel')));
-  const [cmd, arg] = process.argv.slice(2);
+  const file = path.join(dir, 'stillen.sqlite'), secret = loadSecret(path.join(dir, 'schluessel'));
+  const [cmd, arg, more] = process.argv.slice(2);
+  if (cmd === 'zurueckholen') {
+    let r;
+    try { r = restore(file, String(arg || ''), secret); } catch (e) { console.error('Nicht zurückgeholt: ' + e.message); process.exit(1); }
+    console.log(`Erledigt (${r.families} Familie(n)). Der Stand von vorher liegt als ${r.aside} daneben. Jetzt den Dienst wieder starten.`);
+    process.exit(0);
+  }
+  const store = openStore(file, secret);
   const print = (p) => console.log(`Zum Mitmachen (eintragen): ${showCode(p.code)}\nNur zum Ansehen:           ${showCode(p.read)}`);
   if (cmd === 'familie') { const f = store.addFamily(arg); console.log(`Familie ${f.nr} angelegt.`); print(f); store.close(); }
   else if (cmd === 'familien') { console.table(store.families()); store.close(); }
+  else if (cmd === 'namen') { const n = store.setNames(Number(arg), String(more || '').split(',')); if (n) console.log('Zur Auswahl: ' + n.join(', ')); else { console.error('Familie nicht gefunden'); process.exitCode = 1; } store.close(); }
   else if (cmd === 'codes-neu') { const p = store.renewCodes(Number(arg)); if (p) print(p); else { console.error('Familie nicht gefunden'); process.exitCode = 1; } store.close(); }
-  else if (cmd === 'epoche') { store.renewEpoch(); console.log('Erledigt: Alle Handys gleichen beim nächsten Mal alles neu ab.'); store.close(); }
   else if (cmd) { console.error('Unbekannter Befehl: ' + cmd); process.exitCode = 2; store.close(); }
   else {
     const port = Number(process.env.PORT || 3040);
     const origins = (process.env.STILLEN_ADRESSEN || 'https://stillen-mu.vercel.app,https://korchester.github.io').split(',').map((s) => s.trim()).filter(Boolean);
-    const server = createServer(store, { origins, proxy: process.env.STILLEN_PROXY === '1', perMinute: Number(process.env.STILLEN_PRO_MINUTE || 240) });
-    const save = () => { try { store.backup(path.join(dir, 'sicherung')); } catch (e) { console.error('Sicherung fehlgeschlagen:', e.message); } };
+    let fine = true;
+    const server = createServer(store, { origins, proxy: process.env.STILLEN_PROXY === '1', perMinute: Number(process.env.STILLEN_PRO_MINUTE || 240), healthy: () => fine });
+    // Alle sechs Stunden: Ist die Datenbank heil? Nur dann ersetzt eine neue Sicherung die alten.
+    const save = () => {
+      try {
+        fine = store.intact();
+        if (fine) store.backup(path.join(dir, 'sicherung')); else console.error('Die Datenbank ist beschädigt. Bitte eine Sicherung zurückholen (zurueckholen).');
+      } catch (e) { console.error('Sicherung fehlgeschlagen:', e.message); }
+    };
     save();
     setInterval(save, 6 * 3600000).unref();
     server.listen(port, process.env.HOST || '127.0.0.1', () => console.log(`Stillen-Abgleich läuft auf Port ${port}`));
-    const stop = () => { server.close(() => { store.close(); process.exit(0); }); setTimeout(() => process.exit(0), 3000).unref(); };
+    const end = () => { try { store.close(); } catch { /* schon zu */ } process.exit(0); };
+    const stop = () => { server.close(end); setTimeout(end, 3000).unref(); };
     process.on('SIGTERM', stop);
     process.on('SIGINT', stop);
   }

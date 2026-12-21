@@ -1987,6 +1987,10 @@ test('Lesbarkeit: Kontrast hell und dunkel', async () => {
       await A.tap('#join-cancel');
       const family = newFamily();
       await join(A, family.code, 'Mama');
+      await A.tap('#btn-who');
+      await A.tap('#who-form button[type="submit"]');
+      await check('Wer trägt ein?');
+      await A.tap('#who-cancel');
       await A.tap('#btn-settings');
       await check('Einstellungen verbunden');
       await A.tap('#btn-invite');
@@ -2069,7 +2073,7 @@ test('Familie: vorhandene Einträge wandern mit, Oma trägt ein, beide sehen das
   assert.match(await A.txt('#join-note'), /16 Zeichen/);
   await A.fill('#join-code', f.code.toLowerCase().replace(/-/g, ' '));
   await A.tap('#join-save');
-  assert.match(await A.txt('#join-note'), /wer hier einträgt/);
+  assert.match(await A.txt('#join-note'), /Familienmitglied auswählen/);
   await A.tap('#join-form [data-name="Mama"]');
   assert.equal(await A.val('#join-name'), 'Mama');
   await A.fill('#join-code', '0000-0000-0000-0000');
@@ -2184,6 +2188,68 @@ test('Familie: ohne Netz weiter eintragen, später nachholen; Server kurz weg', 
   } finally { await offline(A, false); await closeTab(B); }
 });
 
+test('Familie: Namen auswählen und wechseln, auch ohne Netz; Neue stehen danach bei allen zur Auswahl', async () => {
+  const names = (t, box) => t.js(`return [...document.querySelectorAll('${box} [data-name]')].map((b) => b.dataset.name + (b.getAttribute('aria-pressed') === 'true' ? '*' : ''));`);
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00');
+  assert.equal(await A.shown('#btn-who'), false, 'ohne Familie gibt es nichts zu wählen');
+  await join(A, f.code, 'Mama');
+  assert.equal(await A.txt('#who-now'), 'Mama');
+  await A.tap('#btn-diaper');
+  await A.tap('#kind-N');
+  await sleep(700);
+  // ein Tipp auf den Namen genügt
+  await A.tap('#btn-who');
+  assert.equal(await A.openDialog(), 'dlg-who');
+  assert.deepEqual(await names(A, '#who-names'), ['Mama*', 'Papa', 'Oma', 'Opa']);
+  await A.tap('#who-names [data-name="Papa"]');
+  assert.deepEqual([await A.openDialog(), await A.txt('#toast-text'), await A.txt('#who-now')], ['', 'Ab jetzt trägt Papa ein', 'Papa']);
+  await sleep(700);
+  await A.tap('.dchip[data-diaper]');
+  assert.equal(await A.txt('#diaper-by'), 'Eingetragen von Mama', 'was schon da war, bleibt bei Mama');
+  await A.tap('#diaper-cancel');
+  // ohne Netz nacheinander: Papa trägt ein, dann Tante Ida (neuer Name)
+  await offline(A, true);
+  await A.tap('#btn-bottle');
+  await A.fill('#bottle-ml', '50');
+  await A.tap('#bottle-save');
+  await sleep(700);
+  await A.tap('#btn-who');
+  await A.tap('#who-form button[type="submit"]');
+  assert.match(await A.txt('#who-note'), /Namen eintippen oder oben antippen/);
+  await A.fill('#who-other', '  Tante   Ida ');
+  await A.tap('#who-form button[type="submit"]');
+  assert.equal(await A.txt('#who-now'), 'Tante Ida');
+  await sleep(700);
+  await A.advance(20 * MIN);
+  await A.tap('#btn-bottle');
+  await A.fill('#bottle-ml', '80');
+  await A.tap('#bottle-save');
+  await offline(A, false);
+  await nudge(A);
+  A.problems.length = 0;
+  // Opa verbindet: Namen kommen von der Familie, „tante ida“ wird nicht doppelt angelegt
+  const B = await phone(OMA + 'mitmachen.html#' + f.code);
+  try {
+    await handOver(A, B);
+    await B.reload();
+    await until('Namen der Familie fehlen', async () => (await names(B, '#join-names')).join() === 'Mama,Papa,Oma,Opa,Tante Ida');
+    await B.fill('#join-name', 'tante ida');
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.txt('#who-now')) === 'Tante Ida');
+    await until('Einträge fehlen', async () => (await B.store()).bottles.length === 2);
+    await sleep(700);
+    const by = Object.fromEntries(await B.js(`const f = JSON.parse(localStorage.getItem('stillen.familie.v1')), d = JSON.parse(localStorage.getItem('stillen.daten.v1')); return d.bottles.map((x) => [x.ml, f.stand[x.id][2]]);`));
+    assert.deepEqual(by, { 50: 'Papa', 80: 'Tante Ida' }, 'jeder Eintrag gehört dem, der ihn gemacht hat');
+    await B.tap('#btn-who');
+    assert.deepEqual(await names(B, '#who-names'), ['Mama', 'Papa', 'Oma', 'Opa', 'Tante Ida*']);
+    await B.tap('#who-names [data-name="Opa"]');
+    await B.reload();
+    assert.equal(await B.txt('#who-now'), 'Opa', 'bleibt nach dem Neustart');
+    assert.deepEqual([A.problems, B.problems], [[], []]);
+  } finally { await offline(A, false); await closeTab(B); }
+});
+
 test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
   const f = newFamily();
   await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
@@ -2235,6 +2301,8 @@ test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
     await sleep(650);
     await B.tap('#btn-leave');
     assert.equal(await B.shown('#family-line'), false);
+    assert.equal(await B.shown('#btn-who'), false);
+    assert.equal((await B.raw('stillen.familie.v1')).includes(f.code.replace(/-/g, '')), false, 'der Code ist weg');
     assert.equal((await B.store()).entries.length, 1);
     await sleep(700);
     await B.tap('#btn-diaper');
@@ -2325,6 +2393,18 @@ test('Familie: neue Codes für dasselbe Tagebuch; Wechsel in ein anderes vermisc
   await A.tap('#btn-settings');
   assert.deepEqual([await A.shown('#btn-join'), await A.shown('#btn-invite'), await A.shown('#btn-share'), await A.shown('#btn-leave')], [true, false, false, true]);
   assert.equal((await A.all('.row')).length, 1, 'die Einträge bleiben zu sehen');
+  // solange der alte Code nicht mehr gilt, geht es auf dem Handy normal weiter: löschen und neu eintragen
+  await A.tap('#set-close');
+  await sleep(660);
+  await A.tap('.dchip[data-diaper]');
+  await A.tap('#diaper-delete');
+  await sleep(650);
+  await A.tap('#diaper-delete');
+  await A.tap('#btn-bottle');
+  await A.fill('#bottle-ml', '45');
+  await A.tap('#bottle-save');
+  await sleep(700);
+  await A.tap('#btn-settings');
   await A.tap('#btn-join');
   assert.equal(await A.val('#join-name'), 'Mama', 'der Name ist noch da');
   assert.equal(await A.shown('#join-keep'), false);
@@ -2333,7 +2413,9 @@ test('Familie: neue Codes für dasselbe Tagebuch; Wechsel in ein anderes vermisc
   await until('verbindet nicht', async () => (await A.txt('#family-line')) === 'Gemeinsames Tagebuch · Mama');
   await until('noch nicht abgeglichen', async () => (await A.store('stillen.familie.v1')).ansehen === n.read.replace(/-/g, ''));
   let s = await A.store();
-  assert.deepEqual([s.entries.length, s.diapers.length], [1, 1], 'nichts doppelt, nichts weg');
+  assert.deepEqual([s.entries.length, s.diapers.length, s.bottles.length], [1, 0, 1], 'Gelöschtes bleibt gelöscht, Neues ist da');
+  const st = await A.store('stillen.familie.v1');
+  assert.deepEqual([st.zeit, st.weg, st.stand.d1[1], st.stand[s.bottles[0].id][0] > 0], [{}, {}, null, true], 'und alles ist beim Server angekommen');
   assert.equal(await A.js(`return Object.keys(localStorage).some((k) => k.includes('.allein.'));`), false);
 
   // Einladung in ein ANDERES Tagebuch, am iPhone im Browser: fragt nach und nimmt von sich aus nichts mit
@@ -2386,7 +2468,9 @@ test('Auswertung aus der App heraus: Zahlen, Tage, Zeitraum', async () => {
   const inFrame = (body) => A.js(`const d = document.querySelector('#dlg-stats iframe').contentDocument; ${body}`);
   await until('Auswertung erscheint nicht', async () => inFrame(`return !!d && !!d.getElementById('main') && !d.getElementById('main').hidden && d.querySelectorAll('.d-row').length === 7;`));
   assert.deepEqual(await inFrame(`const r = document.querySelector('#dlg-stats iframe').getBoundingClientRect(); return [r.left, Math.round(r.width) === innerWidth, Math.round(r.bottom) === innerHeight];`), [0, true, true]);
-  await inFrame(`d.getElementById('back').click();`);
+  assert.equal(await inFrame(`return d.querySelector('.top').getBoundingClientRect().height;`), 0, 'nur ein Kopf');
+  await sleep(300);
+  await A.tap('#stats-close');
   await until('schließt nicht', async () => (await A.openDialog()) === '');
   assert.match(await A.js('return location.pathname;'), /\/stillen\/$/);
   assert.equal(await A.js(`return document.querySelectorAll('#dlg-stats iframe').length;`), 0);
@@ -2428,6 +2512,91 @@ test('Auswertung aus der App heraus: Zahlen, Tage, Zeitraum', async () => {
   } finally { await A.goto(BASE); }
 });
 
+test('Auswertung in der App: auch leer gibt es einen Weg zurück; „Stand“ ist der letzte Abgleich', async () => {
+  const inFrame = (body) => A.js(`const d = document.querySelector('#dlg-stats iframe').contentDocument; ${body}`);
+  const open = async () => {
+    await A.tap('#btn-stats');
+    await until('Auswertung erscheint nicht', async () => inFrame(`return !!d && !!d.getElementById('main') && !d.getElementById('main').hidden;`));
+  };
+  const close = async () => { await sleep(350); await A.tap('#stats-close'); await until('schließt nicht', async () => (await A.openDialog()) === ''); await sleep(660); };
+  await A.fresh('2026-12-19T15:00:00');
+  await open();
+  assert.deepEqual(await inFrame(`return [d.getElementById('ask').hidden, [...d.querySelectorAll('.now dd')].map((x) => x.textContent), d.getElementById('foot').textContent];`), [true, ['noch nicht', 'noch nicht', 'noch nicht'], 'Stand 15:00']);
+  await close();
+  // auch wenn die Seite gar nicht lädt, bleibt „Zurück“ da
+  await A.js(`document.getElementById('btn-stats').addEventListener('click', () => setTimeout(() => { document.querySelector('#dlg-stats iframe').src = 'about:blank'; }), { once: true });`);
+  await A.tap('#btn-stats');
+  await close();
+  // im gemeinsamen Tagebuch, ohne Netz: Stand ist der letzte Abgleich, nicht die Uhrzeit von jetzt
+  const f = newFamily();
+  await A.reload();
+  await join(A, f.code, 'Mama');
+  await until('noch nicht abgeglichen', async () => (await A.store('stillen.familie.v1')).ansehen !== '');
+  await offline(A, true);
+  try {
+    await sleep(400);
+    await A.js(`const k = 'stillen.familie.v1', s = JSON.parse(localStorage.getItem(k)); s.letzter = ${ts('2026-12-18T23:10:00')}; localStorage.setItem(k, JSON.stringify(s));`);
+    await open();
+    assert.equal(await inFrame(`return d.getElementById('foot').textContent;`), 'Stand gestern, 23:10');
+    await inFrame(`d.defaultView.__qa.add(30000); d.defaultView.dispatchEvent(new Event('online'));`);
+    await until('sagt nicht, dass die Verbindung fehlt', async () => inFrame(`return !d.getElementById('error-bar').hidden && d.getElementById('error-bar').textContent === 'Gerade ohne Verbindung. Stand: gestern, 23:10.';`));
+    await close();
+  } finally { await offline(A, false); A.problems.length = 0; }
+});
+
+test('Auswertung: Zeitraum schnell gewechselt; neuer Code eingetippt, obwohl in der Adresse noch der alte steht', async () => {
+  const f = newFamily(), now = Date.now(), DAY = 24 * HOUR;
+  const feeds = [0, 5, 12, 20].map((d, i) => ({ id: 'e' + i, start: now - d * DAY - 2 * HOUR, end: now - d * DAY - 2 * HOUR + 20 * MIN, side: 'L' }));
+  await A.fresh(now, state(feeds, [], { bottles: [{ id: 'b1', time: now - 10 * DAY, ml: 60 }] }));
+  await join(A, f.code, 'Mama');
+  await until('noch nicht abgeglichen', async () => (await A.store('stillen.familie.v1')).ansehen !== '');
+  const V = await Tab.open();
+  const rows = async () => (await V.all('.d-row')).length;
+  try {
+    await V.send('Page.navigate', { url: GAST + 'auswertung.html#' + f.read });
+    await sleep(200);
+    await statsReady(V);
+    await until('zeigt nichts', async () => (await rows()) === 7);
+    assert.match((await V.all('.now dd'))[1], /60 ml$/, 'das letzte Fläschchen ist länger her als der gezeigte Zeitraum');
+    // langsames Netz: 14 und gleich danach 30 – am Ende stehen die 30 Tage da, dazwischen bleibt die alte Ansicht
+    await V.send('Network.enable');
+    await V.send('Network.emulateNetworkConditions', { offline: false, latency: 500, downloadThroughput: -1, uploadThroughput: -1 });
+    await V.js(`document.querySelector('.range [data-days="14"]').click(); document.querySelector('.range [data-days="30"]').click();`);
+    assert.deepEqual([await rows(), await V.pressed('.range [data-days="30"]')], [7, true]);
+    await until('30 Tage kommen nicht', async () => (await rows()) === 21, 5000);
+    // zurück auf 7 geht sofort; ohne Netz bleibt es bei dem, was da ist
+    await V.js(`document.querySelector('.range [data-days="7"]').click();`);
+    assert.equal(await rows(), 7);
+    await sleep(1300);
+    await V.js(`window.__alt = true; location.reload();`);
+    await sleep(200);
+    await statsReady(V);
+    await until('zeigt nichts', async () => (await rows()) === 7);
+    await offline(V, true);
+    await V.js(`document.querySelector('.range [data-days="30"]').click();`);
+    await until('springt nicht zurück', async () => V.pressed('.range [data-days="7"]'));
+    assert.equal(await rows(), 7);
+    await offline(V, false);
+    // neue Codes: Das Symbol auf dem Home-Bildschirm bringt weiter den alten mit
+    const n = serverCommand('codes-neu', f.nr);
+    await V.js('window.__alt = true; location.reload();');
+    await sleep(200);
+    await until('fragt nicht nach dem Code', async () => V.shown('#ask').catch(() => false));
+    await V.fill('#ask-code', n.read);
+    await V.tap('#ask .primary');
+    await until('neuer Code geht nicht', async () => V.shown('#main'));
+    for (let i = 0; i < 2; i++) {
+      V.problems.length = 0;
+      await V.js('window.__alt = true; location.reload();');
+      await sleep(200);
+      await statsReady(V);
+      await until('weiß den neuen Code nicht mehr', async () => (await rows()) === 7);
+      assert.equal(await V.shown('#ask'), false);
+      assert.deepEqual(V.problems, [], 'fragt gar nicht erst mit dem alten');
+    }
+  } finally { await offline(V, false).catch(() => {}); await closeTab(V); A.problems = A.problems.filter((x) => !/ 401 /.test(x)); }
+});
+
 test('Auswertung über den QR-Code: sieht alles, ändert nichts, aktualisiert sich', async () => {
   const f = newFamily();
   // echte Uhrzeit, weil die Seite nach dem Datum von heute fragt
@@ -2448,6 +2617,7 @@ test('Auswertung über den QR-Code: sieht alles, ändert nichts, aktualisiert si
     await A.fill('#bottle-ml', '110');
     await A.tap('#bottle-save');
     await sleep(500);
+    await V.send('Page.bringToFront');
     await V.js(`window.dispatchEvent(new Event('online'));`);
     await until('aktualisiert sich nicht', async () => /110 ml$/.test((await V.all('.now dd'))[1]));
     // noch einmal ohne Code in der Adresse geöffnet: weiß ihn noch

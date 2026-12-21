@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.0-6ee0d40d';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-6b243d8d';   // setzt werkzeuge/version.mjs
 
   // Stand 2: zusätzlich Windeln („diapers“). Stand 3: zusätzlich Pre-Milch („bottles“, mit Milliliter).
   // Eine ältere App-Fassung schreibt in einen neueren Stand nicht mehr (Schutz „too-new“),
@@ -138,7 +138,7 @@
     db.bottles = sortBottles(cleanList(raw.bottles, cleanBottle));
     if (isObj(raw.running)) {
       var rs = toTime(raw.running.start);
-      if (rs !== null) db.running = { start: rs, side: cleanSide(raw.running.side) };
+      if (rs !== null) db.running = timer(raw.running.id, rs, raw.running.side);
     }
     if (isObj(raw.settings)) {
       var t = Number(raw.settings.target);
@@ -230,6 +230,22 @@
     return i < 0 ? null : db.entries[i];
   }
 
+  // Die laufende Uhr. Ihre Kennung ist der ursprüngliche Beginn und bleibt gleich, auch wenn der Beginn später
+  // korrigiert wird – nur dann steht sie extra dabei. So wissen alle Handys, dass sie dieselbe Uhr meinen.
+  function timer(id, start, side) {
+    var r = { start: start, side: cleanSide(side) };
+    if (typeof id === 'string' && /^[0-9a-z]{1,12}$/.test(id) && id !== start.toString(36)) r.id = id;
+    return r;
+  }
+  function runId(r) { return r.id || r.start.toString(36); }
+  function moveRunning(db, start) {
+    if (!db.running || db.running.start === start) return false;
+    db.running = timer(runId(db.running), start, db.running.side);
+    return true;
+  }
+  // Zwei Uhren mit fast gleichem Beginn meinen dasselbe Stillen (zwei Handys, eines davon gerade ohne Netz)
+  function sameFeeding(a, b) { return Math.abs(a.start - b.start) <= HOUR; }
+
   function startRunning(db, now) {
     if (db.running) return false;
     db.running = { start: now, side: '' };
@@ -238,8 +254,8 @@
 
   function stopRunning(db, now) {
     if (!db.running) return null;
-    // Kennung aus dem Beginn: Tippen zwei Handys bei derselben Uhr auf „Fertig“, wird daraus trotzdem nur ein Eintrag.
-    var id = 'uhr-' + db.running.start.toString(36);
+    // Kennung aus der Uhr: Tippen zwei Handys bei derselben Uhr auf „Fertig“, wird daraus trotzdem nur ein Eintrag.
+    var id = 'uhr-' + runId(db.running);
     if (indexOfId(db.entries, id) >= 0) id = makeId();
     var e = { id: id, start: db.running.start, end: Math.max(now, db.running.start), side: db.running.side };
     db.entries.push(e);
@@ -259,7 +275,7 @@
     if (db.running || !r) return false;
     var s = toTime(r.start);
     if (s === null) return false;
-    db.running = { start: s, side: cleanSide(r.side) };
+    db.running = timer(r.id, s, r.side);
     return true;
   }
 
@@ -884,7 +900,7 @@
     sortEntries: sortEntries, sortDiapers: sortDiapers, sortBottles: sortBottles,
     load: load, save: save, makeId: makeId,
     startRunning: startRunning, stopRunning: stopRunning, discardRunning: discardRunning,
-    restoreRunning: restoreRunning, toggleSide: toggleSide, toggleRunningSide: toggleRunningSide,
+    restoreRunning: restoreRunning, moveRunning: moveRunning, runId: runId, sameFeeding: sameFeeding, toggleSide: toggleSide, toggleRunningSide: toggleRunningSide,
     addEntry: addEntry, updateEntry: updateEntry, deleteEntry: deleteEntry, getEntry: getEntry,
     addDiaper: addDiaper, updateDiaper: updateDiaper, deleteDiaper: deleteDiaper, getDiaper: getDiaper,
     addBottle: addBottle, updateBottle: updateBottle, deleteBottle: deleteBottle, getBottle: getBottle, parseMl: parseMl,

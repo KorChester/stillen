@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.0-6ee0d40d';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-6b243d8d';   // setzt werkzeuge/version.mjs
   var SERVER = 'https://stillen.physiques-unlimited.de';
   var KEY = 'stillen.familie.v1';
   var RUNNING = '_uhr';      // die laufende Uhr ist ein eigener Datensatz
@@ -27,35 +27,77 @@
   /* ---------- Merkzettel: was der Server schon kennt ----------
      code, name   womit dieses Handy verbunden ist
      ansehen      der Code nur zum Ansehen (kommt vom Server, für den QR-Code zur Auswertung)
+     namen        wer in dieser Familie zur Auswahl steht
      familie      Kennzeichen des Tagebuchs (bleibt gleich, auch wenn es neue Codes gibt)
      epoche, nr   bis wohin schon abgeglichen ist
-     stand        Kennung → [Nr., Prüfsumme des Inhalts (null = gelöscht), von wem]
-     zeit         Kennung → wann hier geändert (nur solange noch nicht abgeglichen)
-     weg          Kennung → wann hier gelöscht (nur solange noch nicht abgeglichen) */
+     handy        zufällige Kennung dieses Handys: So erkennt der Server eine eigene Fassung wieder, wenn die Antwort verloren ging
+     stand        Kennung → [Nr., Prüfsumme des Inhalts (null = gelöscht), von wem, wann geändert];
+                  bei der Uhr dazu [Kennung der Uhr, ihr Beginn]
+     Nur solange noch nicht abgeglichen:
+     zeit         Kennung → wann hier geändert
+     weg          Kennung → wann hier gelöscht
+     wer          Kennung → wer es hier war (der Name lässt sich ja wechseln)
+     uhr          Kennung der Uhr → { an: gestartet oder fortgesetzt / beendet, zeit, von }
+     getrennt     Verbindung getrennt. Der Merkzettel bleibt, damit beim nächsten Verbinden nichts durcheinanderkommt. */
 
   function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
 
-  function blank(code, name) {
-    return { v: 1, code: code, name: name, ansehen: '', familie: '', epoche: '', nr: 0, stand: {}, zeit: {}, weg: {}, letzter: 0 };
+  function cleanName(s) { return String(s === null || s === undefined ? '' : s).replace(/\s+/g, ' ').trim().slice(0, 24).trim(); }
+
+  function cleanNames(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (n) {
+      n = typeof n === 'string' ? cleanName(n) : '';
+      if (n && out.length < 12 && !out.some(function (x) { return x.toLowerCase() === n.toLowerCase(); })) out.push(n);
+    });
+    return out;
   }
 
-  function load(storage) {
+  function blank(code, name) {
+    return {
+      v: 1, code: code, name: name, handy: L.makeId(), ansehen: '', familie: '', namen: [], epoche: '', nr: 0,
+      stand: {}, zeit: {}, weg: {}, wer: {}, uhr: {}, letzter: 0, getrennt: false
+    };
+  }
+
+  // Mit wem ist dieses Handy verbunden? null = mit niemandem (parted: auch eine getrennte Verbindung liefern)
+  function load(storage, parted) {
     var raw = null;
     try { raw = JSON.parse(storage.getItem(KEY)); } catch (e) { raw = null; }
-    if (!isObj(raw) || !normCode(raw.code)) return null;
+    if (!isObj(raw) || (raw.getrennt ? !parted : !normCode(raw.code))) return null;
     var st = blank(normCode(raw.code), String(raw.name || '').slice(0, 24));
+    st.getrennt = !!raw.getrennt;
+    if (typeof raw.handy === 'string' && raw.handy) st.handy = raw.handy;
     st.ansehen = normCode(raw.ansehen);
     if (typeof raw.familie === 'string') st.familie = raw.familie;
+    st.namen = cleanNames(raw.namen);
     if (typeof raw.epoche === 'string') st.epoche = raw.epoche;
     if (raw.nr > 0) st.nr = raw.nr;
     if (raw.letzter > 0) st.letzter = raw.letzter;
-    ['stand', 'zeit', 'weg'].forEach(function (k) { if (isObj(raw[k])) st[k] = raw[k]; });
+    ['stand', 'zeit', 'weg', 'wer', 'uhr'].forEach(function (k) { if (isObj(raw[k])) st[k] = raw[k]; });
     return st;
   }
 
   function store(storage, st) { storage.setItem(KEY, JSON.stringify(st)); }
 
-  function forget(storage) { storage.removeItem(KEY); }
+  // Verbindung trennen: Die Codes kommen weg, der Merkzettel bleibt
+  function part(storage) {
+    var st = load(storage);
+    if (!st) return;
+    st.code = '';
+    st.ansehen = '';
+    st.getrennt = true;
+    store(storage, st);
+  }
+
+  // Dieselbe Familie wie bisher (neuer Code oder nach dem Trennen)? Dann mit dem alten Merkzettel weitermachen.
+  function rejoin(st, code, name) {
+    st.code = code;
+    st.name = name;
+    st.ansehen = '';
+    st.getrennt = false;
+    return st;
+  }
 
   // Kurze Prüfsumme (53 Bit), damit der Merkzettel klein bleibt
   function sum(text) {
@@ -76,7 +118,9 @@
     if (art === 'S') return { art: art, daten: { start: d.start, end: d.end, side: d.side }, sum: sum('S|' + d.start + '|' + d.end + '|' + d.side) };
     if (art === 'W') return { art: art, daten: { time: d.time, kind: d.kind }, sum: sum('W|' + d.time + '|' + d.kind) };
     if (art === 'P') return { art: art, daten: { time: d.time, ml: d.ml }, sum: sum('P|' + d.time + '|' + d.ml) };
-    return { art: 'U', daten: { start: d.start, side: d.side }, sum: sum('U|' + d.start + '|' + d.side) };
+    var u = { start: d.start, side: d.side };
+    if (d.id) u.id = d.id;
+    return { art: 'U', daten: u, sum: sum('U|' + L.runId(d) + '|' + d.start + '|' + d.side) };
   }
 
   // Alles, was auf dem Handy steht: Kennung → Datensatz
@@ -118,82 +162,116 @@
 
   /* ---------- Änderungen merken ---------- */
 
-  // Nach jedem Speichern in der App: Was ist neu, anders oder gelöscht? (before/after = Stand davor und danach)
+  // Vor jedem Speichern in der App: Was wird neu, anders oder gelöscht? (before/after = Stand davor und danach)
   function note(st, before, after, now) {
     var a = records(before), b = records(after), id;
     for (id in b) {
       if (a[id] && a[id].sum === b[id].sum) continue;
       st.zeit[id] = now;
+      st.wer[id] = st.name;
       delete st.weg[id];
     }
     for (id in a) {
-      if (b[id]) continue;
+      if (b[id] || id === RUNNING) continue;
       st.weg[id] = now;
+      st.wer[id] = st.name;
       delete st.zeit[id];
     }
+    // Die Uhr: Welche wurde beendet, welche gestartet oder (mit „Rückgängig“) fortgesetzt?
+    var x = before.running ? L.runId(before.running) : '', y = after.running ? L.runId(after.running) : '';
+    if (x === y) return;
+    if (x) st.uhr[x] = { an: false, zeit: now, von: st.name };
+    if (y) st.uhr[y] = { an: true, zeit: now, von: st.name };
+    if (!y) { delete st.zeit[RUNNING]; delete st.wer[RUNNING]; }
   }
 
   function knownSum(st, id) { return st.stand[id] ? st.stand[id][1] : null; }
 
-  // Was muss zum Server? Alles, dessen Inhalt er noch nicht so kennt – und alles, was hier ausdrücklich gelöscht wurde.
-  // Fehlt etwas nur (zum Beispiel, weil der Speicher verloren ging), gilt das nie als gelöscht.
+  // Die Uhr, die zuletzt im gemeinsamen Tagebuch lief: { id, start } oder null
+  function knownTimer(st) {
+    var k = st.stand[RUNNING];
+    return k && k[1] !== null ? { id: k[4], start: k[5] } : null;
+  }
+
+  function endedHere(st, id) { return !!st.uhr[id] && !st.uhr[id].an; }
+
+  // Läuft hier (ohne Netz gestartet) eine ganz andere Uhr als im gemeinsamen Tagebuch? Dann bleibt sie auf diesem
+  // Handy, bis sie hier beendet wird – so geht keine angefangene Stillzeit verloren.
+  function apart(db, st) {
+    var k = knownTimer(st);
+    return !!db.running && !!k && k.id !== L.runId(db.running) && !endedHere(st, k.id) && !L.sameFeeding(db.running, k);
+  }
+
+  // Was muss zum Server? Alles, dessen Inhalt er noch nicht so kennt oder das hier geändert wurde – und alles, was hier
+  // ausdrücklich gelöscht wurde. Fehlt etwas nur (zum Beispiel, weil der Speicher verloren ging), gilt das nie als gelöscht.
   function outgoing(db, st) {
-    var here = records(db), list = [], sent = Object.create(null), more = false, id;
-    for (id in here) {
-      if (knownSum(st, id) === here[id].sum) continue;
-      if (list.length >= CHUNK) { more = true; break; }
-      list.push({ id: id, art: here[id].art, daten: here[id].daten, basis: st.stand[id] ? st.stand[id][0] : 0, zeit: st.zeit[id] || 0 });
+    var here = records(db), list = [], sent = Object.create(null), timers = [], more = false, id;
+    function add(id) {
+      list.push({ id: id, art: here[id].art, daten: here[id].daten, basis: st.stand[id] ? st.stand[id][0] : 0, zeit: st.zeit[id] || 0, von: st.wer[id] });
       sent[id] = here[id].sum;
+    }
+    function open(id) { return knownSum(st, id) !== here[id].sum || st.zeit[id] !== undefined; }
+    for (id in here) {
+      if (id === RUNNING || !open(id)) continue;
+      if (list.length >= CHUNK) { more = true; break; }
+      add(id);
     }
     for (id in st.weg) {
       if (here[id]) continue;
       if (list.length >= CHUNK) { more = true; break; }
-      list.push({ id: id, weg: true, basis: st.stand[id] ? st.stand[id][0] : 0, zeit: st.weg[id] });
+      list.push({ id: id, weg: true, basis: st.stand[id] ? st.stand[id][0] : 0, zeit: st.weg[id], von: st.wer[id] });
       sent[id] = null;
     }
-    return { list: list, sent: sent, more: more };
+    if (!more) {   // die Uhr zuletzt, damit der fertige Eintrag nie nach ihrem Ende ankommt
+      var run = db.running ? L.runId(db.running) : '';
+      for (id in st.uhr) if (st.uhr[id].an === (id === run)) timers.push({ id: id, an: st.uhr[id].an, zeit: st.uhr[id].zeit, von: st.uhr[id].von });
+      if (run && open(RUNNING) && !apart(db, st)) add(RUNNING);
+    }
+    return { list: list, timers: timers, run: db.running ? L.runId(db.running) : '', sent: sent, more: more, open: list.length + timers.length > 0 };
   }
 
   // Fehlt hier etwas, das schon abgeglichen war und nie gelöscht wurde? Dann noch einmal alles holen.
   function lost(db, st) {
-    var here = records(db);
+    var here = records(db), k = knownTimer(st);
     for (var id in st.stand) {
       if (id !== RUNNING && st.stand[id][1] !== null && !here[id] && st.weg[id] === undefined) return true;
     }
-    return false;
+    return !!k && !db.running && !endedHere(st, k.id);
   }
 
   // Antwort des Servers einarbeiten. Was hier inzwischen (während der Anfrage) geändert wurde, bleibt und geht
   // beim nächsten Mal hinaus. Rückgabe: Hat sich auf dem Handy etwas geändert?
-  function merge(db, st, answer, sent) {
-    var here = records(db), changed = false, refused = Object.create(null);
-    (answer.abgelehnt || []).forEach(function (id) { refused[id] = true; });
+  function merge(db, st, answer, out) {
+    var here = records(db), sent = out.sent, changed = false, timer = null;
+    out.timers.forEach(function (u) { var x = st.uhr[u.id]; if (x && x.an === u.an && x.zeit === u.zeit) delete st.uhr[u.id]; });
     answer.eintraege.forEach(function (r) {
       var id = r.id;
+      if (id === RUNNING) { timer = r; return; }
       var now = here[id] ? here[id].sum : null;
-      var deletedHere = st.weg[id] !== undefined && !here[id];
-      var wasSent = id in sent;
-      var touched = wasSent ? now !== sent[id] : (deletedHere || (now !== null && now !== knownSum(st, id)));
+      var touched = id in sent ? now !== sent[id] : ((st.weg[id] !== undefined && now === null) || (now !== null && (st.zeit[id] !== undefined || now !== knownSum(st, id))));
       var value = clean(r);
       var next = value ? record(r.art, value).sum : null;
-      if (touched) {
+      if (touched && next !== now) {
         // Hier inzwischen geändert: Merken, was der Server jetzt hat, damit die eigene Änderung sicher noch hinausgeht –
         // aber mit der alten Nummer, damit der Server nach der Uhrzeit entscheidet, wer zuletzt geändert hat.
-        st.stand[id] = [st.stand[id] ? st.stand[id][0] : 0, next, r.von || ''];
+        st.stand[id] = [st.stand[id] ? st.stand[id][0] : 0, next, r.von || '', r.zeit || 0];
         return;
       }
       if (next !== now) {
         put(db, r, value);
         changed = true;
       }
-      st.stand[id] = [r.nr, next, r.von || ''];
+      st.stand[id] = [r.nr, next, r.von || '', r.zeit || 0];
       delete st.zeit[id];
       delete st.weg[id];
     });
+    if (mergeTimer(db, st, timer, answer.beendet ? out.run : '', sent)) changed = true;
     // Vom Server abgelehnt (dürfte nie vorkommen): nicht endlos wiederholen, hier bleibt es stehen
-    for (var id in refused) {
-      if (id in sent && here[id] && here[id].sum === sent[id]) st.stand[id] = [st.stand[id] ? st.stand[id][0] : 0, sent[id], ''];
-    }
+    (answer.abgelehnt || []).forEach(function (id) {
+      if (!(id in sent) || !here[id] || here[id].sum !== sent[id]) return;
+      st.stand[id] = [st.stand[id] ? st.stand[id][0] : 0, sent[id], '', 0];
+      if (id === RUNNING && db.running) st.stand[id].push(L.runId(db.running), db.running.start);
+    });
     if (changed) {
       L.sortEntries(db.entries);
       L.sortDiapers(db.diapers);
@@ -203,9 +281,38 @@
     var after = records(db);
     for (var z in st.zeit) if (!after[z] || knownSum(st, z) === after[z].sum) delete st.zeit[z];
     for (var w in st.weg) if (after[w]) delete st.weg[w];
+    for (var p in st.wer) if (st.zeit[p] === undefined && st.weg[p] === undefined) delete st.wer[p];
     st.epoche = answer.epoche;
     st.nr = answer.nr;
     return changed;
+  }
+
+  // Die Uhr: Der Server nennt die Uhr, die im gemeinsamen Tagebuch läuft oder zuletzt beendet wurde (r).
+  // Hier kann inzwischen eine andere laufen. ended = Kennung der Uhr von diesem Handy, wenn sie schon jemand beendet hat.
+  function mergeTimer(db, st, r, ended, sent) {
+    var before = db.running, run = before, id = run ? L.runId(run) : '', k = st.stand[RUNNING];
+    function resumed(x) { return !!st.uhr[x] && st.uhr[x].an; }   // hier gerade erst fortgesetzt, der Server weiß es noch nicht
+    if (run && id === ended && !resumed(id)) { run = null; id = ''; }
+    if (r && isObj(r.daten)) {
+      var value = clean({ id: RUNNING, art: 'U', daten: r.daten }), theirs = value ? L.runId(value) : '';
+      var next = value && !r.weg ? record('U', value).sum : null, nr = r.nr;
+      if (value && !r.weg) {
+        if (endedHere(st, theirs)) nr = k ? k[0] : 0;                 // hier gerade beendet, geht gleich hinaus
+        else if (!run) run = value;
+        else if (id === theirs) {
+          var now = record('U', run).sum;
+          if ((RUNNING in sent ? now !== sent[RUNNING] : st.zeit[RUNNING] !== undefined) && now !== next) nr = k ? k[0] : 0;   // hier inzwischen geändert
+          else run = value;
+        } else if (L.sameFeeding(run, value)) run = value;   // dasselbe Stillen; sonst läuft die eigene hier weiter (apart)
+      }
+      if (value) st.stand[RUNNING] = [nr, next, r.von || '', r.zeit || 0, theirs, value.start];
+    }
+    db.running = run;
+    var after = run ? L.runId(run) : '';
+    // Eine Uhr, die es hier nicht mehr gibt, braucht auch keine Notiz mehr
+    for (var x in st.uhr) if (st.uhr[x].an && x !== after) delete st.uhr[x];
+    if (!run || (knownSum(st, RUNNING) === record('U', run).sum)) delete st.zeit[RUNNING];
+    return (before ? record('U', before).sum : '') !== (run ? record('U', run).sum : '');
   }
 
   /* ---------- Verbindung ---------- */
@@ -229,42 +336,59 @@
     });
   }
 
+  // Andere Datenbank als bisher, zum Beispiel aus einer Sicherung: Alles geht noch einmal hinaus, jeweils mit der Zeit der
+  // letzten Änderung – so setzt sich überall die neueste Fassung durch, und Gelöschtes bleibt gelöscht.
+  function startOver(st, db) {
+    var here = records(db), id, k = st.stand[RUNNING];
+    for (id in st.stand) {
+      if (id === RUNNING) continue;
+      var s = st.stand[id];
+      if (here[id] && st.zeit[id] === undefined) { st.zeit[id] = s[3] || st.letzter; st.wer[id] = s[2]; }
+      if (!here[id] && s[1] === null && st.weg[id] === undefined) { st.weg[id] = s[3] || st.letzter; st.wer[id] = s[2]; }
+    }
+    if (k && k[1] === null && k[4] && !st.uhr[k[4]]) st.uhr[k[4]] = { an: false, zeit: k[3] || st.letzter, von: k[2] };
+    if (k && db.running && k[4] === L.runId(db.running) && st.zeit[RUNNING] === undefined) { st.zeit[RUNNING] = k[3] || st.letzter; st.wer[RUNNING] = k[2]; }
+    st.nr = 0;
+    st.stand = {};
+  }
+
   // Einmal abgleichen (mehrere Runden, falls viel zu tun ist). Wirft nie; Rückgabe { ok, changed, error }.
   function sync(env) {
-    var storage = env.storage, changed = false, code = null, resets = 0;
+    var storage = env.storage, changed = false, code = null, resets = 0, last = '';
     function round(n) {
       var st = load(storage);
       if (!st || (code && st.code !== code)) return { ok: false, changed: changed, error: 'aus' };
       code = st.code;
       var res = L.load(storage);
       if (res.tooNew) return { ok: false, changed: changed, error: 'version' };
-      var from = lost(res.db, st) ? 0 : st.nr;
+      var from = n === 0 && lost(res.db, st) ? 0 : st.nr;   // nur in der ersten Runde, sonst käme man nie über die erste Seite hinaus
       var out = outgoing(res.db, st);
-      return call(env, 'POST', '/abgleich', code, { seit: from, epoche: st.epoche, name: st.name, aenderungen: out.list }).then(function (answer) {
+      var body = { seit: from, epoche: st.epoche, name: st.name, handy: st.handy, aenderungen: out.list, uhren: out.timers, laeuft: out.run };
+      var same = JSON.stringify(body) === last;
+      if (same) return { ok: true, changed: changed, error: '' };   // kein Fortschritt mehr: nicht im Kreis laufen
+      last = JSON.stringify(body);
+      return call(env, 'POST', '/abgleich', code, body).then(function (answer) {
         // Frisch lesen: Während der Anfrage kann hier weiter eingetragen worden sein
         st = load(storage);
         if (!st || st.code !== code) return { ok: false, changed: changed, error: 'aus' };
         if (normCode(answer.ansehen)) st.ansehen = normCode(answer.ansehen);
         if (typeof answer.familie === 'string') st.familie = answer.familie;
+        if (Array.isArray(answer.namen)) st.namen = cleanNames(answer.namen);
         if (answer.vonVorn) {
           if (++resets > 2) throw problem('server');
-          // Andere Datenbank (zum Beispiel aus einer Sicherung): Was hier steht, gilt mit der Zeit des letzten Abgleichs
-          var all = records(L.load(storage).db);
-          for (var id in all) if (!st.zeit[id]) st.zeit[id] = st.letzter;
+          startOver(st, L.load(storage).db);
           st.epoche = answer.epoche;
-          st.nr = 0;
-          st.stand = {};
           store(storage, st);
           return round(n + 1);
         }
         var db = L.load(storage).db;
-        if (merge(db, st, answer, out.sent)) {
+        if (merge(db, st, answer, out)) {
           L.save(storage, db, { allowShrink: true });
           changed = true;
         }
         st.letzter = env.now();
         store(storage, st);
-        if (n < 60 && (answer.mehr || out.more || outgoing(db, st).list.length)) return round(n + 1);
+        if (n < 200 && (answer.mehr || out.more || outgoing(db, st).open)) return round(n + 1);
         return { ok: true, changed: changed, error: '' };
       });
     }
@@ -273,11 +397,11 @@
     });
   }
 
-  // Prüft einen Code beim Server. Rückgabe { ok, write, family } oder { ok: false, error }.
+  // Prüft einen Code beim Server. Rückgabe { ok, write, family, names } oder { ok: false, error }.
   function check(env, code) {
     var c = normCode(code);
     if (!c) return Promise.resolve({ ok: false, error: 'code' });
-    return call(env, 'GET', '/stand?ab=4102444800000', c).then(function (x) { return { ok: true, write: !!x.schreiben, family: String(x.familie || '') }; },
+    return call(env, 'GET', '/stand?ab=4102444800000', c).then(function (x) { return { ok: true, write: !!x.schreiben, family: String(x.familie || ''), names: cleanNames(x.namen) }; },
       function (e) { return { ok: false, error: e.code }; });
   }
 
@@ -300,8 +424,8 @@
 
   var api = {
     BUILD: BUILD, SERVER: SERVER, KEY: KEY, RUNNING: RUNNING, CHUNK: CHUNK,
-    normCode: normCode, showCode: showCode,
-    blank: blank, load: load, store: store, forget: forget, note: note, outgoing: outgoing, merge: merge, lost: lost, records: records,
+    normCode: normCode, showCode: showCode, cleanName: cleanName,
+    blank: blank, load: load, store: store, part: part, rejoin: rejoin, note: note, outgoing: outgoing, merge: merge, lost: lost, records: records,
     sync: sync, check: check, read: read
   };
 
