@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.0-2ec30156';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-9ea949a2';   // setzt werkzeuge/version.mjs
   var SERVER = 'https://stillen.physiques-unlimited.de';
   var KEY = 'stillen.familie.v1';
   var RUNNING = '_uhr';      // die laufende Uhr ist ein eigener Datensatz
@@ -38,7 +38,7 @@
      weg          Kennung → wann hier gelöscht
      wer          Kennung → wer es hier war (der Name lässt sich ja wechseln)
      uhr          Kennung der Uhr → { an: läuft / beendet, wieder: war schon beendet, zeit, von }
-     reserve      eigene Uhr, die für eine fast gleichzeitige gemeinsame zurückgestellt wurde
+     reserve      { fuer: Kennung, uhr }: eigene Uhr, die für eine fast gleichzeitige gemeinsame zurückgestellt wurde
      getrennt     Verbindung getrennt. Der Merkzettel bleibt, damit beim nächsten Verbinden nichts durcheinanderkommt. */
 
   function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
@@ -76,7 +76,8 @@
     if (raw.nr > 0) st.nr = raw.nr;
     if (raw.letzter > 0) st.letzter = raw.letzter;
     ['stand', 'zeit', 'weg', 'wer', 'uhr'].forEach(function (k) { if (isObj(raw[k])) st[k] = raw[k]; });
-    st.reserve = L.normalizeDb({ running: raw.reserve }).running;
+    var own = isObj(raw.reserve) ? L.normalizeDb({ running: raw.reserve.uhr }).running : null;
+    if (own) st.reserve = { fuer: String(raw.reserve.fuer), uhr: own };
     return st;
   }
 
@@ -185,7 +186,6 @@
     var k = st.stand[RUNNING], again = !!y && (endedHere(st, y) || (!!k && k[1] === null && k[4] === y));
     if (x) st.uhr[x] = { an: false, zeit: now, von: st.name };
     if (y) st.uhr[y] = { an: true, wieder: again, zeit: now, von: st.name };
-    st.reserve = null;   // wer hier tippt, hat die Uhr gesehen
     if (!y) { delete st.zeit[RUNNING]; delete st.wer[RUNNING]; }
   }
 
@@ -300,11 +300,15 @@
   // Die Uhr: Der Server nennt die Uhr, die im gemeinsamen Tagebuch läuft oder zuletzt beendet wurde (r).
   // Hier kann inzwischen eine andere laufen. ended = Kennung der Uhr von diesem Handy, wenn sie schon jemand beendet hat.
   function mergeTimer(db, st, r, ended, sent) {
-    var before = db.running, run = before, id = run ? L.runId(run) : '', k = st.stand[RUNNING], own = st.reserve;
+    var before = db.running, run = before, id = run ? L.runId(run) : '', k = st.stand[RUNNING];
+    var own = st.reserve && st.reserve.fuer === id ? st.reserve.uhr : null;   // wer die gemeinsame Uhr hier selbst beendet, meint beide
+    if (!own) st.reserve = null;
     function resumed(x) { return !!st.uhr[x] && st.uhr[x].an; }   // hier gerade erst fortgesetzt, der Server weiß es noch nicht
     if (run && id === ended && !resumed(id)) {
-      // Steckt das eigene, zurückgestellte Stillen im fertigen Eintrag? Sonst (verworfen oder schon vorher zu Ende) läuft es weiter.
-      var done = own && db.entries.some(function (e) { return e.id === 'uhr-' + id && e.end >= own.start; });
+      // Steckt das eigene, zurückgestellte Stillen im fertigen (oder danach gelöschten) Eintrag? Sonst läuft es weiter:
+      // Die andere Uhr wurde dann verworfen oder war schon vorher zu Ende.
+      var done = knownSum(st, 'uhr-' + id) === null && !!st.stand['uhr-' + id];
+      if (own) done = done || db.entries.some(function (e) { return e.id === 'uhr-' + id && e.end >= own.start; });
       run = done ? null : own;
       st.reserve = null;
       id = run ? L.runId(run) : '';
@@ -322,7 +326,7 @@
         } else if (L.sameFeeding(run, value) && (RUNNING in sent || run.start >= value.start)) {
           // Dasselbe Stillen: Die gemeinsame Uhr gilt, die eigene wird zurückgestellt. (Begann die eigene früher, geht sie
           // erst noch hinaus. Liegen beide weit auseinander, läuft die eigene hier weiter, siehe apart.)
-          if (!st.reserve) st.reserve = run;
+          st.reserve = { fuer: theirs, uhr: own || run };
           run = value;
         }
       }

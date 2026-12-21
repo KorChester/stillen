@@ -796,6 +796,29 @@ await test('Uhr: Beginn und Seite auf zwei Handys geändert ergänzen sich; frü
   await a.join(fam.code); await b.sync(); same(a, b); assert.equal(b.db.running.start, start);
 });
 
+await test('Zweimal gelöscht: das spätere Löschen zählt, eine Änderung von dazwischen holt nichts zurück', async () => {
+  const { fam, clock, phones: [oma, mama, papa] } = setup('Oma', 'Mama', 'Papa');
+  await mama.join(fam.code); const x = mama.bottle('2026-12-21T08:00', 60); await mama.sync(); await oma.join(fam.code); await papa.join(fam.code);
+  clock.t += MIN; oma.do((d) => L.deleteBottle(d, x.id)); await oma.sync();
+  clock.t += MIN; mama.do((d) => L.updateBottle(d, x.id, { time: x.time, ml: 90 }));   // ohne Netz
+  clock.t += 10000; papa.do((d) => L.deleteBottle(d, x.id)); await papa.sync();
+  await mama.sync(); for (const p of [oma, papa]) await p.sync();
+  same(oma, mama); same(papa, mama); assert.equal(mama.db.bottles.length, 0);
+});
+
+await test('Uhr: gemeinsames Stillen beendet und der Eintrag gelöscht – die zurückgestellte Uhr läuft nicht wieder los', async () => {
+  const { fam, clock, phones: [a, b] } = setup('Mama', 'Papa');
+  await a.join(fam.code); await b.join(fam.code);
+  a.start(); clock.t += 3 * MIN; b.start(); await a.sync(); await b.sync();
+  assert.equal(L.runId(b.db.running), L.runId(a.db.running), 'Papa übernimmt Mamas Uhr');
+  clock.t += 10 * MIN; const e = a.stop(); await a.sync(); clock.t += MIN; a.do((d) => L.deleteEntry(d, e.id)); await a.sync();
+  clock.t += 3 * HOUR; await b.sync(); await a.sync(); same(a, b);
+  assert.deepEqual([b.db.running, b.db.entries.length], [null, 0]);
+  // beendet Papa die übernommene Uhr selbst, ist auch seine eigene erledigt
+  a.start(); clock.t += 3 * MIN; b.start(); await a.sync(); await b.sync(); clock.t += 5 * MIN; b.do((d) => L.discardRunning(d)); await b.sync(); await a.sync(); await b.sync(); same(a, b);
+  assert.equal(b.db.running, null);
+});
+
 await test('Notiz ohne Änderung (Absturz oder voller Speicher genau dazwischen) überschreibt bei niemandem etwas', async () => {
   const { fam, clock, phones: [a, b] } = setup('Mama', 'Oma');
   await a.join(fam.code); const x = a.bottle('2026-12-21T08:00', 60); a.start(); await a.sync(); await b.join(fam.code);
@@ -879,7 +902,7 @@ await test('Zufall: Uhren auf vier Handys, oft ohne Netz – keine angefangene S
       else if (o < 0.3 && run) { const e = p.stop(); undo = { p, id: L.runId(run), until: clock.t + 6000, fn: e.undo }; if (rnd() < 0.4) clock.t += 3000; else undo.until = 0; }
       else if (o < 0.34 && run) {
         // Wer verwirft, sieht die Uhr – auch das eigene Stillen, das darin aufgegangen ist
-        const own = G.load(p.s).reserve;
+        const res = G.load(p.s).reserve, own = res && res.fuer === L.runId(run) ? res.uhr : null;
         p.do((d) => L.discardRunning(d)); gone.add(L.runId(run)); if (own) gone.add(L.runId(own));
         undo = own ? null : { p, id: L.runId(run), until: clock.t + 6000, fn: () => p.do((d) => L.restoreRunning(d, run)) };
       }

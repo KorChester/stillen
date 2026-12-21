@@ -181,7 +181,7 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
     const who = { name: cleanName(c.von) || sender.name, handy: sender.handy };
     const old = q.get.get(family, c.id), at = timeOf(c.zeit, now);
     if (c.weg) {
-      if (old && (old.weg || !wins(old, c, who, at))) return true;
+      if (old && (old.weg ? at <= old.zeit : !wins(old, c, who, at))) return true;   // schon gelöscht: das spätere Löschen zählt
       // Auch Unbekanntes als gelöscht vermerken: Nach dem Zurückholen einer Sicherung könnte es ein anderes Handy noch haben
       if (old) write(family, c.id, old.art, old.daten, 1, old.von, who, at, old.wann, now);
       else write(family, c.id, '', 'null', 1, who.name, who, at, 0, now);
