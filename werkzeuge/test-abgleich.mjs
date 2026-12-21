@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-import { openStore, createServer, readCode, showCode, normCode } from '../server/server.mjs';
+import { openStore, createServer, loadSecret, showCode, normCode } from '../server/server.mjs';
 
 for (const f of ['logic.js', 'abgleich.js']) vm.runInThisContext(fs.readFileSync(new URL('../docs/' + f, import.meta.url), 'utf8'), { filename: f });
 const L = globalThis.StillenLogic, G = globalThis.StillenAbgleich;
@@ -38,8 +38,8 @@ function link(store) {
     let res;
     if (u.pathname === '/abgleich') {
       if (!f.write) return reply(403, {});
-      res = reply(200, store.sync(f.nr, JSON.parse(opts.body), net.now()));
-    } else res = reply(200, { ...store.since(f.nr, Number(u.searchParams.get('ab'))), schreiben: f.write });
+      res = reply(200, { ...store.sync(f.nr, JSON.parse(opts.body), net.now()), ansehen: f.read, familie: f.mark });
+    } else res = reply(200, { ...store.since(f.nr, Number(u.searchParams.get('ab'))), schreiben: f.write, ansehen: f.read, familie: f.mark });
     if (net.hook) await net.hook();
     if (net.lost && net.lost()) throw new TypeError('Antwort verloren');
     return res;
@@ -81,22 +81,51 @@ function setup(...names) {
   return { store, fam, clock, net, phones };
 }
 
-await test('Codes: Server und App rechnen gleich, Tippfehler werden verziehen', async () => {
+await test('Codes: lang genug, Tippfehler werden verziehen, Ansehen führt nicht zum Mitmachen', async () => {
   const store = openStore(':memory:');
-  for (let i = 0; i < 30; i++) {
+  const seen = new Set();
+  for (let i = 0; i < 300; i++) {
     const f = store.addFamily('x');
+    assert.match(showCode(f.code), /^([0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}$/);
     assert.equal(normCode(f.code), f.code);
-    assert.equal(await G.readCode(f.code), f.read);
-    assert.equal(readCode(f.code), f.read);
     assert.equal(G.showCode(f.code), showCode(f.code));
-    assert.notEqual(f.code, f.read);
     assert.equal(G.normCode(' ' + showCode(f.code).toLowerCase() + ' '), f.code);
     assert.deepEqual([store.find(f.code).write, store.find(f.read).write], [true, false]);
+    assert.equal(store.find(f.code).read, f.read, 'wer mitmacht, bekommt den Ansehen-Code für den QR-Code');
+    assert.equal(store.find(f.read).read, '', 'wer nur ansieht, erfährt nichts weiter');
+    seen.add(f.code).add(f.read);
   }
-  assert.equal(G.normCode('OIL0-1234-5678'), '011012345678');
-  for (const bad of ['', null, undefined, 'ABC', '1234-5678-90AU', '1234567890123']) assert.equal(G.normCode(bad), '');
-  assert.equal(store.find('0000-0000-0000'), null);
-  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM familie').all()).includes(store.addFamily('y').code), false, 'Codes stehen nirgends im Klartext');
+  assert.equal(seen.size, 600, 'alle verschieden');
+  // jede Stelle nutzt den ganzen Zeichenvorrat (16 × 5 Bit = 80 Bit)
+  for (let k = 0; k < 16; k++) assert.ok(new Set([...seen].map((c) => c[k])).size >= 28, 'Stelle ' + k);
+  assert.equal(G.normCode('OIL0-1234-5678-9ABC'), '0110123456789ABC');
+  for (const bad of ['', null, undefined, 'ABC', 'ABCD-1234-EFGH', '1234-5678-90AU-0000', '12345678901234567']) assert.equal(G.normCode(bad), '');
+  assert.equal(store.find('0000-0000-0000-0000'), null);
+});
+
+await test('Datenbank allein genügt nicht: ohne den Schlüssel des Servers gilt kein Code', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-server-'));
+  try {
+    const key = path.join(dir, 'schluessel'), secret = loadSecret(key);
+    assert.equal(secret.length, 32);
+    assert.equal(fs.statSync(key).mode & 0o777, 0o600, 'nur für den Dienst lesbar');
+    assert.deepEqual(loadSecret(key), secret, 'bleibt derselbe');
+    assert.deepEqual(fs.readdirSync(dir), ['schluessel'], 'keine Reste');
+    const file = path.join(dir, 'x.sqlite');
+    let store = openStore(file, secret);
+    const f = store.addFamily('Probe');
+    const dump = JSON.stringify(store.db.prepare('SELECT * FROM familie').all());
+    for (const c of [f.code, f.read, showCode(f.code), secret.toString('hex')]) assert.equal(dump.includes(c), false, 'nichts davon steht in der Datenbank');
+    store.close();
+    store = openStore(file, loadSecret(key));
+    assert.equal(store.find(f.code).read, f.read, 'nach einem Neustart gelten die Codes weiter');
+    store.close();
+    store = openStore(file);   // fremder Schlüssel
+    assert.deepEqual([store.find(f.code), store.find(f.read)], [null, null]);
+    store.close();
+    fs.writeFileSync(key, 'kaputt');
+    assert.throws(() => loadSecret(key), /beschädigt/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 await test('Vorhandene Einträge wandern beim Verbinden mit – das zweite Handy sieht alles', async () => {
@@ -108,6 +137,7 @@ await test('Vorhandene Einträge wandern beim Verbinden mit – das zweite Handy
   mama.do((d) => L.startRunning(d, clock.t));
   const before = mama.view();
   assert.deepEqual(await mama.join(fam.code), { ok: true, changed: false, error: '' });
+  assert.equal(G.load(mama.s).ansehen, fam.read, 'der Code für die Auswertung kommt mit');
   assert.deepEqual(mama.view(), before, 'auf dem eigenen Handy ändert sich nichts');
   assert.equal((await oma.join(fam.code)).changed, true);
   same(mama, oma, 'Oma sieht genau dasselbe, auch die laufende Uhr');
@@ -298,8 +328,8 @@ await test('Speicher eines Handys weg oder kaputt: es holt alles zurück und lö
 await test('Sicherung des Servers zurückgespielt: Handys bringen den neueren Stand wieder ein', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-server-'));
   try {
-    const file = path.join(dir, 'a.sqlite');
-    let store = openStore(file);
+    const file = path.join(dir, 'a.sqlite'), secret = loadSecret(path.join(dir, 'schluessel'));
+    let store = openStore(file, secret);
     const fam = store.addFamily('Probe');
     const clock = { t: t('2026-12-21T12:00:00') };
     let net = link(store);
@@ -315,7 +345,7 @@ await test('Sicherung des Servers zurückgespielt: Handys bringen den neueren St
     store.close();
     // Zurück auf die Sicherung
     fs.copyFileSync(path.join(dir, 'sicherung', saved), path.join(dir, 'b.sqlite'));
-    store = openStore(path.join(dir, 'b.sqlite'));
+    store = openStore(path.join(dir, 'b.sqlite'), secret);
     store.renewEpoch();
     assert.equal(store.families()[0].eintraege, 1, 'die Sicherung ist älter');
     net = link(store); a.net = net; b.net = net;
@@ -330,7 +360,8 @@ await test('Sicherung des Servers zurückgespielt: Handys bringen den neueren St
 await test('Sicherungen des Servers: vollständig, höchstens so viele wie gewünscht', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-server-'));
   try {
-    const store = openStore(path.join(dir, 'x.sqlite'));
+    const secret = loadSecret(path.join(dir, 'schluessel'));
+    const store = openStore(path.join(dir, 'x.sqlite'), secret);
     const f = store.addFamily('Probe');
     store.sync(f.nr, { name: 'Mama', aenderungen: [{ id: 'a', art: 'P', daten: { time: t('2026-12-21T08:00'), ml: 60 }, basis: 0, zeit: 1 }] });
     const out = path.join(dir, 's');
@@ -342,7 +373,7 @@ await test('Sicherungen des Servers: vollständig, höchstens so viele wie gewü
     const left = fs.readdirSync(out).filter((n) => n.endsWith('.sqlite'));
     assert.equal(left.length, 14);
     assert.ok(left.includes(name) && fs.existsSync(path.join(out, 'andere-datei.txt')));
-    const copy = openStore(path.join(out, name));
+    const copy = openStore(path.join(out, name), secret);
     assert.equal(copy.families()[0].eintraege, 1);
     assert.equal(copy.find(f.code).write, true);
     copy.close(); store.close();
@@ -489,8 +520,10 @@ await test('Über das echte Netz: Anmeldung, Rechte, Grenzen, nur erlaubte Seite
   try {
     assert.deepEqual(await (await fetch(base + '/gesund')).json(), { ok: true });
     assert.equal((await fetch(base + '/')).status, 404);
-    assert.deepEqual(await G.check(env, showCode(fam.code)), { ok: true, write: true });
-    assert.deepEqual(await G.check(env, fam.read), { ok: true, write: false });
+    const mark = store.find(fam.code).mark;
+    assert.match(mark, /^[0-9a-f]{12}$/);
+    assert.deepEqual(await G.check(env, showCode(fam.code)), { ok: true, write: true, family: mark });
+    assert.deepEqual(await G.check(env, fam.read), { ok: true, write: false, family: mark });
     assert.deepEqual(await G.check(env, 'ABCD'), { ok: false, error: 'code' });
     // ganzer Weg über echtes Netz
     L.save(env.storage, (() => { const d = L.emptyDb(); L.addBottle(d, { time: Date.now() - HOUR, ml: 60 }); return d; })());
@@ -501,6 +534,9 @@ await test('Über das echte Netz: Anmeldung, Rechte, Grenzen, nur erlaubte Seite
     assert.equal((await G.read(env, fam.read, Date.now())).db.bottles.length, 0, 'ältere werden nicht mitgeschickt');
     // nur ansehen darf nichts ändern
     assert.equal((await post(fam.read, { seit: 0, aenderungen: [] })).status, 403);
+    const seenBy = async (c) => (await (await fetch(base + '/stand?ab=0', { headers: { Authorization: 'Bearer ' + c } })).json()).ansehen;
+    assert.deepEqual([await seenBy(fam.read), await seenBy(fam.code)], ['', fam.read]);
+    assert.equal(G.load(env.storage).ansehen, fam.read);
     assert.equal((await post(fam.code, 'kein json')).status, 400);
     assert.equal((await post(fam.code, { aenderungen: 'x' })).status, 400);
     assert.equal((await post(fam.code, { aenderungen: Array(1001).fill({}) })).status, 400);
@@ -512,7 +548,7 @@ await test('Über das echte Netz: Anmeldung, Rechte, Grenzen, nur erlaubte Seite
     assert.equal((await fetch(base + '/gesund', { headers: { Origin: 'https://fremd.test' } })).headers.get('access-control-allow-origin'), null);
     // Codes erraten: nach wenigen Versuchen ist Schluss
     let last = 0;
-    for (let i = 0; i < 8; i++) last = (await post('0000-0000-000' + i, { aenderungen: [] })).status;
+    for (let i = 0; i < 8; i++) last = (await post('0000-0000-0000-000' + i, { aenderungen: [] })).status;
     assert.equal(last, 429);
   } finally { await new Promise((r) => { server.close(r); server.closeAllConnections(); }); store.close(); }
 });
@@ -527,6 +563,11 @@ await test('Neue Codes: die alten gelten sofort nicht mehr, die Einträge bleibe
   await b.join(p.code);
   assert.equal(b.db.bottles.length, 1);
   assert.equal(store.renewCodes(99), null);
+  // dasselbe Tagebuch bleibt erkennbar, ein anderes ist ein anderes
+  const mark = store.find(p.code).mark;
+  assert.equal(G.load(b.s).familie, mark);
+  assert.equal(G.load(a.s).familie, mark, 'auch auf dem Handy mit dem alten Code');
+  assert.notEqual(store.find(store.addFamily('Andere').code).mark, mark);
 });
 
 console.log(`${passed} bestanden, ${failed} fehlgeschlagen`);

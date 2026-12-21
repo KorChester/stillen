@@ -5,7 +5,7 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich;
-  var BUILD = '1.3.0-46ef3264';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-6ee0d40d';   // setzt werkzeuge/version.mjs
   var RELOAD_KEY = 'stillen.neu-laden';
   var VIEW_KEY = 'stillen.ansehen.v1';
   var WET_GOAL = 6;           // Richtwert: etwa 6 nasse Windeln am Tag
@@ -325,7 +325,7 @@
   $('ask').addEventListener('submit', function (ev) {
     ev.preventDefault();
     var c = G.normCode($('ask-code').value.replace(/^.*[#=]/, ''));
-    if (!c) { ask('Der Code hat 12 Zeichen, zum Beispiel ABCD-1234-EFGH.'); return; }
+    if (!c) { ask('Der Code hat 16 Zeichen, zum Beispiel ABCD-1234-EFGH-5678.'); return; }
     code = c;
     $('ask-note').textContent = '';
     load();

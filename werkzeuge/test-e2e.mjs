@@ -272,12 +272,13 @@ let api = null, apiDir = null;
 const apiEnv = () => ({ ...process.env, PORT: String(API_PORT), STILLEN_DATEN: apiDir, STILLEN_PRO_MINUTE: '100000', STILLEN_ADRESSEN: [BASE, OMA, GAST].map((u) => new URL(u).origin).join(',') });
 function startApi() { api = spawn(process.execPath, [path.join(ROOT, 'server', 'server.mjs')], { stdio: 'ignore', env: apiEnv() }); }
 async function stopApi() { const done = new Promise((r) => api.once('exit', r)); api.kill('SIGTERM'); await done; }
-// Neue Familie auf dem Test-Server: { code, read }
-function newFamily() {
-  const out = execFileSync(process.execPath, [path.join(ROOT, 'server', 'server.mjs'), 'familie', 'Test'], { encoding: 'utf8', env: apiEnv(), stdio: ['ignore', 'pipe', 'ignore'] });
-  const c = out.match(/[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}/g);
-  return { code: c[0], read: c[1] };
+// Befehl an den Test-Server; liefert die ausgegebenen Codes: { nr, code, read }
+function serverCommand(...args) {
+  const out = execFileSync(process.execPath, [path.join(ROOT, 'server', 'server.mjs'), ...args], { encoding: 'utf8', env: apiEnv(), stdio: ['ignore', 'pipe', 'ignore'] });
+  const c = out.match(/[0-9A-Z]{4}(?:-[0-9A-Z]{4}){3}/g);
+  return { nr: (/Familie (\d+) angelegt/.exec(out) || [])[1], code: c[0], read: c[1] };
 }
+const newFamily = () => serverCommand('familie', 'Test');
 let server = null, chrome = null, profile = null;
 let site = null;     // Kopie von docs/, die der Testserver ausliefert (Tests dürfen sie verändern)
 
@@ -2065,13 +2066,13 @@ test('Familie: vorhandene Einträge wandern mit, Oma trägt ein, beide sehen das
   assert.match(await A.txt('#join-keep-label'), /stehen schon 4 Einträge/);
   // Fehler: kein Code, kein Name, falscher Code, Code nur zum Ansehen
   await A.tap('#join-save');
-  assert.match(await A.txt('#join-note'), /12 Zeichen/);
+  assert.match(await A.txt('#join-note'), /16 Zeichen/);
   await A.fill('#join-code', f.code.toLowerCase().replace(/-/g, ' '));
   await A.tap('#join-save');
   assert.match(await A.txt('#join-note'), /wer hier einträgt/);
   await A.tap('#join-form [data-name="Mama"]');
   assert.equal(await A.val('#join-name'), 'Mama');
-  await A.fill('#join-code', '0000-0000-0000');
+  await A.fill('#join-code', '0000-0000-0000-0000');
   await A.tap('#join-save');
   await until('Meldung fehlt', async () => /stimmt nicht/.test(await A.txt('#join-note')));
   await A.fill('#join-code', f.read);
@@ -2255,6 +2256,9 @@ test('Familie: Einladung am iPhone – Anleitung, neues Symbol, Name wählen; wo
   const invite = OMA + 'mitmachen.html#' + f.code;
   const go = async (url) => { await B.js('window.__alt = true;').catch(() => {}); await B.send('Page.navigate', { url: 'about:blank' }); await B.send('Page.navigate', { url }); await sleep(250); };
   try {
+    // sauberes Handy (ein früherer Test kann unter dieser Adresse schon verbunden gewesen sein)
+    await go(OMA); await B.ready();
+    await B.js('localStorage.clear(); sessionStorage.clear();');
     // Android oder Computer: ohne Umweg zur Frage nach dem Namen
     await go(invite); await B.ready();
     assert.match(await B.js('return location.pathname;'), /\/stillen\/$/);
@@ -2296,7 +2300,7 @@ test('Familie: Einladung am iPhone – Anleitung, neues Symbol, Name wählen; wo
     assert.equal(await B.openDialog(), '');
     assert.equal(await B.txt('#family-line'), 'Gemeinsames Tagebuch · Oma');
     // auch nicht, wenn inzwischen ein neuer Code gilt oder die Verbindung getrennt wurde
-    await B.js(`const s = JSON.parse(localStorage.getItem('stillen.familie.v1')); s.code = '1111-1111-1111'; localStorage.setItem('stillen.familie.v1', JSON.stringify(s));`);
+    await B.js(`const s = JSON.parse(localStorage.getItem('stillen.familie.v1')); s.code = '1111-1111-1111-1111'; localStorage.setItem('stillen.familie.v1', JSON.stringify(s));`);
     await go(invite); await B.ready();
     assert.equal(await B.openDialog(), '');
     await B.js(`localStorage.removeItem('stillen.familie.v1');`);
@@ -2306,6 +2310,68 @@ test('Familie: Einladung am iPhone – Anleitung, neues Symbol, Name wählen; wo
     B.problems = B.problems.filter((x) => !/ 401 /.test(x));
     assert.deepEqual(B.problems, []);
   } finally { await closeTab(B); }
+});
+
+test('Familie: neue Codes für dasselbe Tagebuch; Wechsel in ein anderes vermischt nichts', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')], [diaper('d1', '2026-12-19T12:00:00', 'N')]));
+  await join(A, f.code, 'Mama');
+  await until('noch nicht abgeglichen', async () => (await A.store('stillen.familie.v1')).ansehen !== '');
+  // neue Codes: der alte gilt sofort nicht mehr, die App sagt, was zu tun ist
+  const n = serverCommand('codes-neu', f.nr);
+  assert.notEqual(n.code, f.code);
+  await nudge(A);
+  await until('merkt es nicht', async () => /gilt nicht mehr/.test(await A.txt('#family-line')));
+  await A.tap('#btn-settings');
+  assert.deepEqual([await A.shown('#btn-join'), await A.shown('#btn-invite'), await A.shown('#btn-share'), await A.shown('#btn-leave')], [true, false, false, true]);
+  assert.equal((await A.all('.row')).length, 1, 'die Einträge bleiben zu sehen');
+  await A.tap('#btn-join');
+  assert.equal(await A.val('#join-name'), 'Mama', 'der Name ist noch da');
+  assert.equal(await A.shown('#join-keep'), false);
+  await A.fill('#join-code', n.code);
+  await A.tap('#join-save');
+  await until('verbindet nicht', async () => (await A.txt('#family-line')) === 'Gemeinsames Tagebuch · Mama');
+  await until('noch nicht abgeglichen', async () => (await A.store('stillen.familie.v1')).ansehen === n.read.replace(/-/g, ''));
+  let s = await A.store();
+  assert.deepEqual([s.entries.length, s.diapers.length], [1, 1], 'nichts doppelt, nichts weg');
+  assert.equal(await A.js(`return Object.keys(localStorage).some((k) => k.includes('.allein.'));`), false);
+
+  // Einladung in ein ANDERES Tagebuch, am iPhone im Browser: fragt nach und nimmt von sich aus nichts mit
+  const other = newFamily();
+  const B = await Tab.open();
+  const go = async (url) => { await B.js('window.__alt = true;').catch(() => {}); await B.send('Page.navigate', { url: 'about:blank' }); await B.send('Page.navigate', { url }); await sleep(250); await B.ready(); };
+  try {
+    await B.send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1', platform: 'iPhone' });
+    await go(OMA);
+    await B.js(`localStorage.clear(); sessionStorage.setItem('stillen.browser', '1');`);
+    await go(OMA + 'mitmachen.html#' + n.code);
+    await B.tap('#install-continue');
+    await until('Verbinden öffnet nicht', async () => (await B.openDialog()) === 'dlg-join');
+    await sleep(650);
+    await B.tap('#join-form [data-name="Oma"]');
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.all('.row')).length === 1);
+    await sleep(700);
+    await go(OMA + 'mitmachen.html#' + other.code);
+    assert.equal(await B.shown('#install'), true);
+    await B.tap('#install-continue');
+    await until('schon verbunden: Verbinden öffnet trotzdem', async () => (await B.openDialog()) === 'dlg-join');
+    assert.equal(await B.val('#join-name'), 'Oma');
+    await sleep(650);
+    await B.tap('#join-save');
+    await until('fragt nicht nach', async () => B.shown('#join-keep'));
+    assert.match(await B.txt('#join-note'), /anderes Tagebuch/);
+    assert.deepEqual([await B.pressed('#keep-yes'), await B.pressed('#keep-no')], [false, true], 'Vorschlag: nichts mitnehmen');
+    assert.equal((await B.store('stillen.familie.v1')).code, n.code.replace(/-/g, ''), 'bis dahin bleibt alles, wie es war');
+    await B.tap('#join-save');
+    await until('wechselt nicht', async () => (await B.all('.row')).length === 0);
+    await sleep(500);
+    s = await B.store();
+    assert.deepEqual([s.entries.length, s.diapers.length], [0, 0], 'das andere Tagebuch ist leer und bleibt es');
+    assert.equal(await B.js(`return Object.keys(localStorage).filter((k) => k.includes('.allein.')).length;`), 1, 'der bisherige Stand liegt als Kopie daneben');
+    await nudge(A); await sleep(400);
+    assert.equal((await A.store()).entries.length, 1, 'bei Mama fehlt nichts');
+  } finally { await closeTab(B); A.problems = A.problems.filter((x) => !/ 401 /.test(x)); }
 });
 
 /* ---------- Auswertungsseite ---------- */
@@ -2397,7 +2463,7 @@ test('Auswertung über den QR-Code: sieht alles, ändert nichts, aktualisiert si
     await offline(V, false);
     V.problems.length = 0;
     // falscher Code, Eingabe von Hand
-    await V.js(`localStorage.clear(); window.__alt = true; location.href = 'auswertung.html?neu#0000-0000-0000';`);
+    await V.js(`localStorage.clear(); window.__alt = true; location.href = 'auswertung.html?neu#0000-0000-0000-0000';`);
     await sleep(200);
     await until('fragt nicht nach dem Code', async () => V.shown('#ask').catch(() => false));
     assert.match(await V.txt('#ask-note'), /gilt nicht/);
@@ -2448,7 +2514,7 @@ test('Auswertung auf allen Bildschirmgrößen, hell und dunkel: nichts abgeschni
       await A.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
       await A.goto(BASE);
       await A.fresh('2026-12-19T15:00:00', data);
-      await A.js(`localStorage.setItem('stillen.familie.v1', JSON.stringify({ v: 1, code: '0000-0000-0000', name: 'Mama', epoche: '', nr: 0, stand: ${JSON.stringify(who)}, zeit: {}, weg: {}, letzter: 1 }));
+      await A.js(`localStorage.setItem('stillen.familie.v1', JSON.stringify({ v: 1, code: '0000-0000-0000-0000', name: 'Mama', epoche: '', nr: 0, stand: ${JSON.stringify(who)}, zeit: {}, weg: {}, letzter: 1 }));
         window.__alt = true; location.href = 'auswertung.html';`);
       await sleep(200);
       await statsReady(A);
@@ -2466,7 +2532,7 @@ test('Auswertung auf allen Bildschirmgrößen, hell und dunkel: nichts abgeschni
     await until('fragt nicht nach dem Code', async () => A.shown('#ask').catch(() => false));
     await A.viewport(320, 568, { top: 20 });
     await A.tap('#ask .primary');
-    assert.match(await A.txt('#ask-note'), /12 Zeichen/);
+    assert.match(await A.txt('#ask-note'), /16 Zeichen/);
     for (const m of [...await A.js(CONTRAST)]) found.push('Code eingeben: Kontrast ' + m);
     assert.equal(await A.js('return document.documentElement.scrollWidth <= innerWidth;'), true);
   } finally {

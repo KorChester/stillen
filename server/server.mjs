@@ -8,8 +8,10 @@
 //   node server/server.mjs codes-neu <Nr>      neue Codes ausgeben, die alten gelten sofort nicht mehr
 //   node server/server.mjs epoche              nach dem Zurückspielen einer Sicherung: Handys gleichen alles neu ab
 //
-// Zwei Codes je Familie: Mit dem einen darf man eintragen, mit dem anderen nur ansehen. Gespeichert sind nur
-// Prüfsummen der Codes. Jede Änderung bleibt zusätzlich im Verlauf stehen – auch Gelöschtes lässt sich zurückholen.
+// Zwei Codes je Familie: Mit dem einen darf man eintragen, mit dem anderen nur ansehen. In der Datenbank stehen nur
+// Prüfsummen der Codes, gebildet mit einem geheimen Schlüssel aus einer eigenen Datei (daten/schluessel). Wer nur die
+// Datenbank hat oder nur den Ansehen-Code, kommt damit nicht an den Mitmach-Code.
+// Jede Änderung bleibt zusätzlich im Verlauf stehen – auch Gelöschtes lässt sich zurückholen.
 import http from 'node:http';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
@@ -32,27 +34,42 @@ const ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';   // ohne I, L, O, U – leicht 
 
 /* ---------- Codes ---------- */
 
+// 16 Zeichen zu je 5 Bit = 80 Bit Zufall: nicht zu erraten und trotzdem noch abzutippen (vier Vierergruppen)
 export function normCode(s) {
   const c = String(s || '').toUpperCase().replace(/[\s-]+/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
-  return /^[0-9A-HJKMNP-TV-Z]{12}$/.test(c) ? c : '';
+  return /^[0-9A-HJKMNP-TV-Z]{16}$/.test(c) ? c : '';
 }
 export const showCode = (c) => c.replace(/(.{4})(?=.)/g, '$1-');
-const encode = (bytes) => {
-  let bits = 0n;
-  for (const b of bytes) bits = (bits << 8n) | BigInt(b);
-  bits >>= BigInt(bytes.length * 8 - 60);
-  let out = '';
-  for (let i = 0; i < 12; i++) { out = ABC[Number(bits & 31n)] + out; bits >>= 5n; }
+function encode(tenBytes) {
+  let bits = 0n, out = '';
+  for (const b of tenBytes) bits = (bits << 8n) | BigInt(b);
+  for (let i = 0; i < 16; i++) { out = ABC[Number(bits & 31n)] + out; bits >>= 5n; }
   return out;
-};
-const sha = (s) => crypto.createHash('sha256').update(s).digest();
-// Der Ansehen-Code entsteht aus dem Mitmach-Code; zurückrechnen lässt er sich nicht. (Gleiche Regel in docs/abgleich.js)
-export const readCode = (code) => encode(sha('stillen-ansehen:' + code));
-const codeHash = (code) => sha('stillen:' + code).toString('hex');
+}
+
+// Geheimer Schlüssel des Servers. Entsteht beim ersten Start und liegt neben, nicht in der Datenbank.
+export function loadSecret(file) {
+  if (!fs.existsSync(file)) {
+    fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.neu`;
+    fs.writeFileSync(tmp, crypto.randomBytes(32).toString('hex') + '\n', { mode: 0o600 });
+    try { fs.linkSync(tmp, file); } catch (e) { if (e.code !== 'EEXIST') throw e; } finally { fs.rmSync(tmp, { force: true }); }
+  }
+  const hex = fs.readFileSync(file, 'utf8').trim();
+  if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error('Der Schlüssel in ' + file + ' ist beschädigt');
+  return Buffer.from(hex, 'hex');
+}
 
 /* ---------- Datenbank ---------- */
 
-export function openStore(file) {
+export function openStore(file, secret = crypto.randomBytes(32)) {
+  const mac = (purpose, code) => crypto.createHmac('sha256', secret).update(purpose + ':' + code).digest();
+  const codeHash = (code) => mac('zugang', code).toString('hex');
+  // Der Ansehen-Code gehört fest zum Mitmach-Code; ohne den Schlüssel des Servers lässt er sich weder berechnen noch umkehren
+  const readCode = (code) => encode(mac('ansehen', code).subarray(0, 10));
+  // Daran erkennt ein Handy, ob ein neuer Code zu demselben Tagebuch gehört
+  const familyMark = (nr) => mac('familie', nr).toString('hex').slice(0, 12);
+
   if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;
@@ -86,7 +103,7 @@ export function openStore(file) {
   };
 
   function newPair() {
-    const code = encode(crypto.randomBytes(8));
+    const code = encode(crypto.randomBytes(10));
     return { code, read: readCode(code) };
   }
 
@@ -135,7 +152,7 @@ export function openStore(file) {
       if (!c) return null;
       const h = codeHash(c);
       const f = q.byCode.get(h, h, h);
-      return f ? { nr: f.nr, name: f.name, write: !!f.darf } : null;
+      return f ? { nr: f.nr, name: f.name, write: !!f.darf, read: f.darf ? readCode(c) : '', mark: familyMark(f.nr) } : null;
     },
     addFamily(name) {
       const p = newPair();
@@ -225,7 +242,8 @@ export function createServer(store, { origins = [], proxy = false, perMinute = 2
       if (!known) return send(404, { fehler: 'nicht-gefunden' });
 
       const forwarded = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
-      const ip = (proxy && forwarded) || req.socket.remoteAddress || '';
+      let ip = (proxy && forwarded) || req.socket.remoteAddress || '';
+      if (ip.includes(':') && !ip.startsWith('::ffff:')) ip = ip.split(':').slice(0, 4).join(':');   // IPv6: ein Anschluss hat unzählige Adressen
       if (count(hits, ip) > perMinute || (misses.get(ip) || 0) >= failures) return send(429, { fehler: 'zu-viele-anfragen' });
       const m = /^Bearer (.{1,40})$/.exec(req.headers.authorization || '');
       const family = m && store.find(m[1]);
@@ -233,7 +251,7 @@ export function createServer(store, { origins = [], proxy = false, perMinute = 2
 
       if (req.method === 'GET') {
         const from = Number(url.searchParams.get('ab') || 0);
-        return send(200, { ...store.since(family.nr, Number.isFinite(from) ? from : 0), jetzt: Date.now(), schreiben: family.write });
+        return send(200, { ...store.since(family.nr, Number.isFinite(from) ? from : 0), jetzt: Date.now(), schreiben: family.write, ansehen: family.read, familie: family.mark });
       }
       if (!family.write) return send(403, { fehler: 'nur-ansehen' });
       const chunks = [];
@@ -248,7 +266,7 @@ export function createServer(store, { origins = [], proxy = false, perMinute = 2
       if (!body || typeof body !== 'object' || !Array.isArray(body.aenderungen) || body.aenderungen.length > MAX_CHANGES) return send(400, { fehler: 'aufbau' });
       const seit = Number.isSafeInteger(body.seit) && body.seit > 0 ? body.seit : 0;
       const name = String(body.name || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 24);
-      return send(200, { ...store.sync(family.nr, { seit, epoche: String(body.epoche || ''), name, aenderungen: body.aenderungen }), jetzt: Date.now() });
+      return send(200, { ...store.sync(family.nr, { seit, epoche: String(body.epoche || ''), name, aenderungen: body.aenderungen }), ansehen: family.read, familie: family.mark, jetzt: Date.now() });
     } catch (e) {
       console.error(new Date().toISOString(), 'Fehler:', e.message);
       if (!res.headersSent) send(500, { fehler: 'intern' }); else res.end();
@@ -264,7 +282,7 @@ export function createServer(store, { origins = [], proxy = false, perMinute = 2
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const dir = process.env.STILLEN_DATEN || path.join(HERE, 'daten');
-  const store = openStore(path.join(dir, 'stillen.sqlite'));
+  const store = openStore(path.join(dir, 'stillen.sqlite'), loadSecret(path.join(dir, 'schluessel')));
   const [cmd, arg] = process.argv.slice(2);
   const print = (p) => console.log(`Zum Mitmachen (eintragen): ${showCode(p.code)}\nNur zum Ansehen:           ${showCode(p.read)}`);
   if (cmd === 'familie') { const f = store.addFamily(arg); console.log(`Familie ${f.nr} angelegt.`); print(f); store.close(); }

@@ -51,6 +51,7 @@ Auf dem iPhone, im Speicher der Web-App. Nur mit Familien-Code zusätzlich auf d
 - `server/` – Familien-Server (Node mit eingebautem SQLite, keine fremden Pakete)
   - `server.mjs` – Dienst und Befehle: `familie "Name"`, `familien`, `codes-neu <Nr>`, `epoche`
   - `Dockerfile`, `compose.yaml` – so läuft er auf dem Server
+  - `daten/schluessel` (entsteht beim ersten Start, nie im Repo): ohne ihn gelten die Codes nicht mehr. Dann `codes-neu` ausführen und neu einladen; die Einträge bleiben erhalten.
 - `werkzeuge/` – Tests und Helfer
   - `test-logik.mjs` – Rechen- und Speicher-Tests
   - `test-sw.mjs` – Offline-Helfer: mehrere Fassungen, Wechsel mitten im Laden, gelöschte Speicher

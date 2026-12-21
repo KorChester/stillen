@@ -5,13 +5,12 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.0-46ef3264';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-6ee0d40d';   // setzt werkzeuge/version.mjs
   var SERVER = 'https://stillen.physiques-unlimited.de';
   var KEY = 'stillen.familie.v1';
   var RUNNING = '_uhr';      // die laufende Uhr ist ein eigener Datensatz
   var CHUNK = 400;           // so viele Änderungen gehen höchstens auf einmal hinaus
   var TIMEOUT = 15000;
-  var ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
   var L = root.StillenLogic || (typeof require === 'function' ? require('./logic.js') : null);
 
@@ -20,27 +19,15 @@
   // Verzeiht Kleinschreibung, Striche, Leerzeichen und die üblichen Verwechslungen (O/0, I/L/1)
   function normCode(s) {
     var c = String(s === null || s === undefined ? '' : s).toUpperCase().replace(/[\s-]+/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
-    return /^[0-9A-HJKMNP-TV-Z]{12}$/.test(c) ? c : '';
+    return /^[0-9A-HJKMNP-TV-Z]{16}$/.test(c) ? c : '';
   }
 
   function showCode(c) { return c.replace(/(.{4})(?=.)/g, '$1-'); }
 
-  // Aus dem Mitmach-Code entsteht der Code nur zum Ansehen (gleiche Regel im Server). Zurück geht es nicht.
-  function readCode(code) {
-    var bytes = new TextEncoder().encode('stillen-ansehen:' + code);
-    return root.crypto.subtle.digest('SHA-256', bytes).then(function (buf) {
-      var b = new Uint8Array(buf), bits = 0, n = 0, out = '';
-      for (var i = 0; out.length < 12; i++) {
-        bits = (bits << 8) | b[i];
-        n += 8;
-        while (n >= 5 && out.length < 12) { n -= 5; out += ABC[(bits >> n) & 31]; bits &= (1 << n) - 1; }
-      }
-      return out;
-    });
-  }
-
   /* ---------- Merkzettel: was der Server schon kennt ----------
      code, name   womit dieses Handy verbunden ist
+     ansehen      der Code nur zum Ansehen (kommt vom Server, für den QR-Code zur Auswertung)
+     familie      Kennzeichen des Tagebuchs (bleibt gleich, auch wenn es neue Codes gibt)
      epoche, nr   bis wohin schon abgeglichen ist
      stand        Kennung → [Nr., Prüfsumme des Inhalts (null = gelöscht), von wem]
      zeit         Kennung → wann hier geändert (nur solange noch nicht abgeglichen)
@@ -49,7 +36,7 @@
   function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
 
   function blank(code, name) {
-    return { v: 1, code: code, name: name, epoche: '', nr: 0, stand: {}, zeit: {}, weg: {}, letzter: 0 };
+    return { v: 1, code: code, name: name, ansehen: '', familie: '', epoche: '', nr: 0, stand: {}, zeit: {}, weg: {}, letzter: 0 };
   }
 
   function load(storage) {
@@ -57,6 +44,8 @@
     try { raw = JSON.parse(storage.getItem(KEY)); } catch (e) { raw = null; }
     if (!isObj(raw) || !normCode(raw.code)) return null;
     var st = blank(normCode(raw.code), String(raw.name || '').slice(0, 24));
+    st.ansehen = normCode(raw.ansehen);
+    if (typeof raw.familie === 'string') st.familie = raw.familie;
     if (typeof raw.epoche === 'string') st.epoche = raw.epoche;
     if (raw.nr > 0) st.nr = raw.nr;
     if (raw.letzter > 0) st.letzter = raw.letzter;
@@ -255,6 +244,8 @@
         // Frisch lesen: Während der Anfrage kann hier weiter eingetragen worden sein
         st = load(storage);
         if (!st || st.code !== code) return { ok: false, changed: changed, error: 'aus' };
+        if (normCode(answer.ansehen)) st.ansehen = normCode(answer.ansehen);
+        if (typeof answer.familie === 'string') st.familie = answer.familie;
         if (answer.vonVorn) {
           if (++resets > 2) throw problem('server');
           // Andere Datenbank (zum Beispiel aus einer Sicherung): Was hier steht, gilt mit der Zeit des letzten Abgleichs
@@ -282,11 +273,11 @@
     });
   }
 
-  // Prüft einen Code beim Server. Rückgabe { ok, write } oder { ok: false, error }.
+  // Prüft einen Code beim Server. Rückgabe { ok, write, family } oder { ok: false, error }.
   function check(env, code) {
     var c = normCode(code);
     if (!c) return Promise.resolve({ ok: false, error: 'code' });
-    return call(env, 'GET', '/stand?ab=4102444800000', c).then(function (x) { return { ok: true, write: !!x.schreiben }; },
+    return call(env, 'GET', '/stand?ab=4102444800000', c).then(function (x) { return { ok: true, write: !!x.schreiben, family: String(x.familie || '') }; },
       function (e) { return { ok: false, error: e.code }; });
   }
 
@@ -309,7 +300,7 @@
 
   var api = {
     BUILD: BUILD, SERVER: SERVER, KEY: KEY, RUNNING: RUNNING, CHUNK: CHUNK,
-    normCode: normCode, showCode: showCode, readCode: readCode,
+    normCode: normCode, showCode: showCode,
     blank: blank, load: load, store: store, forget: forget, note: note, outgoing: outgoing, merge: merge, lost: lost, records: records,
     sync: sync, check: check, read: read
   };

@@ -4,7 +4,7 @@
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR;
   var VERSION = '1.3.0';
-  var BUILD = '1.3.0-46ef3264';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var BUILD = '1.3.0-6ee0d40d';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -1144,8 +1144,11 @@
   function renderFamily() {
     show($('family-line'), !!fam);
     if (fam) setText($('family-line'), familyText());
-    show($('family-off'), !fam);
+    var expired = !!fam && syncError === 'code';   // alter Code: neu verbinden anbieten, Einladen ergibt keinen Sinn
+    show($('family-off'), !fam || expired);
     show($('family-on'), !!fam);
+    show($('btn-invite'), !expired);
+    show($('btn-share'), !expired);
     if (!fam || !$('dlg-settings').open) return;
     var st = G.load(store);
     setText($('family-status'), 'Verbunden als ' + fam.name + '. ' + (syncError ? familyText()
@@ -1163,17 +1166,21 @@
 
   var joining = false, keepHere = true;
 
+  function chooseKeep(yes) {
+    keepHere = yes;
+    setPressed($('keep-yes'), yes);
+    setPressed($('keep-no'), !yes);
+  }
+
   function openJoin(code) {
     hideToast();
     var n = db.entries.length + db.diapers.length + db.bottles.length;
     joining = false;
-    keepHere = true;
+    chooseKeep(true);
     $('join-code').value = code ? G.showCode(code) : '';
     setJoinName(fam ? fam.name : '');
     show($('join-keep'), n > 0 && !fam);
     setText($('join-keep-label'), 'Auf diesem Handy ' + (n === 1 ? 'steht schon 1 Eintrag' : 'stehen schon ' + n + ' Einträge') + '. Ins gemeinsame Tagebuch mitnehmen?');
-    setPressed($('keep-yes'), true);
-    setPressed($('keep-no'), false);
     setNote('join-note', '', false);
     setText($('join-save'), 'Verbinden');
     openDialog($('dlg-join'));
@@ -1185,7 +1192,7 @@
     // auch ein ganzer eingefügter Link ist in Ordnung
     var code = G.normCode($('join-code').value.replace(/^.*[#=]/, ''));
     var name = $('join-name').value.trim().slice(0, 24);
-    if (!code) { setNote('join-note', 'Der Familien-Code hat 12 Zeichen, zum Beispiel ABCD-1234-EFGH.', true); return; }
+    if (!code) { setNote('join-note', 'Der Familien-Code hat 16 Zeichen, zum Beispiel ABCD-1234-EFGH-5678.', true); return; }
     if (!name) { setNote('join-note', 'Bitte noch auswählen, wer hier einträgt.', true); return; }
     joining = true;
     setText($('join-save'), 'Verbinde …');
@@ -1200,6 +1207,14 @@
         return;
       }
       if (!r.write) { setNote('join-note', 'Das ist der Code nur zum Ansehen. Zum Eintragen braucht es den Familien-Code.', true); return; }
+      // War dieses Handy mit einem anderen Tagebuch verbunden? Dann nichts ungefragt vermischen.
+      var known = G.load(store);
+      if (known && known.familie && r.family && known.familie !== r.family && hasData() && $('join-keep').hidden) {
+        chooseKeep(false);
+        show($('join-keep'), true);
+        setNote('join-note', 'Das ist ein anderes Tagebuch als bisher. Bitte auswählen und noch einmal auf „Verbinden“ tippen.', true);
+        return;
+      }
       try {
         if (!keepHere && hasData()) {
           // Nicht mitnehmen heißt nicht wegwerfen: Der bisherige Stand bleibt als Kopie auf dem Handy
@@ -1239,8 +1254,14 @@
 
   function openShare(view) {
     if (!fam) return;
-    var code = fam.code;
-    (view ? G.readCode(code) : Promise.resolve(code)).then(function (c) {
+    var st = G.load(store);
+    var c = view ? st && st.ansehen : fam.code;
+    if (!c) {   // kommt mit dem ersten Abgleich vom Server
+      setText($('family-status'), 'Dafür braucht es einmal kurz Internet. Bitte gleich noch einmal versuchen.');
+      syncSoon(0);
+      return;
+    }
+    try {
       var base = location.origin + location.pathname.replace(/[^/]*$/, '');
       shareUrl = base + (view ? 'auswertung.html#' : 'mitmachen.html#') + G.showCode(c);
       setText($('share-title'), view ? 'Auswertung ansehen' : 'Jemanden dazuholen');
@@ -1253,7 +1274,9 @@
       setNote('share-status', '', false);
       closeDialog($('dlg-settings'));
       openDialog($('dlg-share'));
-    }).catch(function () { setNote('import-status', 'Der QR-Code konnte nicht erstellt werden.', true); });
+    } catch (e) {
+      setText($('family-status'), 'Der QR-Code konnte nicht erstellt werden.');
+    }
   }
 
   function onShareSend() {
@@ -1269,6 +1292,7 @@
   // Aufruf über eine Einladung: …/mitmachen.html#CODE (iPhone) oder …/#mitmachen=CODE (überall sonst).
   // Ein Symbol auf dem Home-Bildschirm bringt den Code bei jedem Start wieder mit – gefragt wird nur, bis es erledigt ist.
   var INVITE_KEY = 'stillen.einladung.v1';
+  var inviteWaiting = false;   // Anleitung für den Home-Bildschirm ist offen, danach geht es zum Verbinden
 
   function checkInvite() {
     var m = (onInvitePage ? /^#(.+)$/ : /^#mitmachen=(.+)$/).exec(location.hash || '');
@@ -1284,6 +1308,7 @@
       setText($('install-continue'), 'Lieber im Browser öffnen');
       show($('install-note'), false);
       show($('install'), true);
+      inviteWaiting = true;
       return;   // nach „Lieber im Browser öffnen“ geht es weiter
     }
     openJoin(joinCode);
@@ -1621,11 +1646,7 @@
       b.addEventListener('click', function () { setJoinName(b.getAttribute('data-name')); setNote('join-note', '', false); });
     });
     ['keep-yes', 'keep-no'].forEach(function (id) {
-      $(id).addEventListener('click', function () {
-        keepHere = id === 'keep-yes';
-        setPressed($('keep-yes'), keepHere);
-        setPressed($('keep-no'), !keepHere);
-      });
+      $(id).addEventListener('click', function () { chooseKeep(id === 'keep-yes'); });
     });
     $('dlg-join').addEventListener('click', closeOnBackdrop);
     $('dlg-join').addEventListener('close', afterDialogClosed);
@@ -1650,7 +1671,10 @@
       try { window.sessionStorage.setItem('stillen.browser', '1'); } catch (e) { /* egal */ }
       show($('install'), false);
       show($('install-banner'), true);
-      if (joinCode && !fam) openJoin(joinCode);
+      if (inviteWaiting) {
+        inviteWaiting = false;
+        openJoin(joinCode);
+      }
     });
     $('install-banner').addEventListener('click', function () { show($('install'), true); });
 
