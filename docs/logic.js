@@ -3,11 +3,12 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.1.0-6508c105';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.2.0-afaf21f3';   // setzt werkzeuge/version.mjs
 
-  // Stand 2: zusätzlich Windeln („diapers“). Eine ältere App-Fassung schreibt dann nicht mehr
-  // (Schutz „too-new“), damit sie die Windeln nicht versehentlich wegwirft.
-  var SCHEMA = 2;
+  // Stand 2: zusätzlich Windeln („diapers“). Stand 3: zusätzlich Pre-Milch („bottles“, mit Milliliter).
+  // Eine ältere App-Fassung schreibt in einen neueren Stand nicht mehr (Schutz „too-new“),
+  // damit sie Windeln oder Pre-Milch nicht versehentlich wegwirft.
+  var SCHEMA = 3;
   // Der Name bleibt für immer gleich – unter einem neuen Namen wäre der Speicher leer.
   var KEY = 'stillen.daten.v1';
   var KEY_PREV = KEY + '.vorher';
@@ -18,6 +19,7 @@
   var MAX_MANUAL = 5 * HOUR;    // länger lässt sich ein Eintrag von Hand nicht speichern
   var NEAR = 3 * HOUR;          // so weit darf eine kleine Korrektur vom bisherigen Zeitpunkt abweichen
   var AHEAD = 6 * HOUR;         // liegt eine Uhrzeit heute nur so weit voraus, ist sie eher ein Versehen als „gestern“
+  var ML_MAX = 999;             // größte Menge Pre-Milch in einem Eintrag (drei Ziffern)
   var T_MIN = Date.UTC(2000, 0, 1);
   var T_MAX = Date.UTC(2100, 0, 1);
   var TARGETS = [0, 90, 120, 150, 180, 210, 240];
@@ -79,8 +81,23 @@
     return { id: cleanId(x.id), time: t, kind: k };
   }
 
+  // Menge in Milliliter: ganze Zahl von 1 bis 999, sonst 0 (= ungültig)
+  function cleanMl(x) {
+    if (typeof x === 'string' && /^\d{1,3}$/.test(x)) x = Number(x);
+    if (typeof x !== 'number' || !isFinite(x) || Math.floor(x) !== x) return 0;
+    return x >= 1 && x <= ML_MAX ? x : 0;
+  }
+
+  // Pre-Milch (Fläschchen): Zeitpunkt und Menge
+  function cleanBottle(x) {
+    if (!isObj(x)) return null;
+    var t = toTime(x.time), ml = cleanMl(x.ml);
+    if (t === null || !ml) return null;
+    return { id: cleanId(x.id), time: t, ml: ml };
+  }
+
   function emptyDb() {
-    return { v: SCHEMA, entries: [], diapers: [], running: null, settings: { target: 0 }, lastBackup: 0 };
+    return { v: SCHEMA, entries: [], diapers: [], bottles: [], running: null, settings: { target: 0 }, lastBackup: 0 };
   }
 
   function byId(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; }
@@ -96,6 +113,11 @@
     return list;
   }
 
+  function sortBottles(list) {
+    list.sort(function (a, b) { return (b.time - a.time) || byId(a, b); });
+    return list;
+  }
+
   function cleanList(raw, clean) {
     var out = [], seen = Object.create(null);
     if (!Array.isArray(raw)) return out;
@@ -107,12 +129,13 @@
   }
 
   // Macht aus beliebigen gespeicherten Daten einen gültigen Stand, ohne je abzustürzen.
-  // Stand 1 (ohne Windeln) wird dabei einfach zu Stand 2 mit leerer Windel-Liste.
+  // Ältere Stände (1: ohne Windeln, 2: ohne Pre-Milch) bekommen dabei einfach leere Listen dazu.
   function normalizeDb(raw) {
     var db = emptyDb();
     if (!isObj(raw)) return db;
     db.entries = sortEntries(cleanList(raw.entries, cleanEntry));
     db.diapers = sortDiapers(cleanList(raw.diapers, cleanDiaper));
+    db.bottles = sortBottles(cleanList(raw.bottles, cleanBottle));
     if (isObj(raw.running)) {
       var rs = toTime(raw.running.start);
       if (rs !== null) db.running = { start: rs, side: cleanSide(raw.running.side) };
@@ -153,13 +176,14 @@
   }
 
   // Schreibt den Stand. Vorher wandert der alte Stand in eine Kopie.
-  // Schutz: Verschwinden auf einmal mehr als ein Eintrag oder mehr als eine Windel, wird nichts geschrieben.
+  // Schutz: Verschwindet auf einmal mehr als ein Eintrag einer Art (Stillzeit, Windel, Pre-Milch), wird nichts geschrieben.
   function save(storage, db, opts) {
     opts = opts || {};
     var json = JSON.stringify({
       v: SCHEMA,
       entries: db.entries,
       diapers: db.diapers,
+      bottles: db.bottles,
       running: db.running,
       settings: db.settings,
       lastBackup: db.lastBackup
@@ -170,7 +194,8 @@
       if (Number(currentObj.v) > SCHEMA) throw fail('too-new');
       if (!opts.allowShrink) {
         var before = normalizeDb(currentObj);
-        if (db.entries.length < before.entries.length - 1 || db.diapers.length < before.diapers.length - 1) {
+        if (db.entries.length < before.entries.length - 1 || db.diapers.length < before.diapers.length - 1 ||
+            db.bottles.length < before.bottles.length - 1) {
           throw fail('shrink');
         }
       }
@@ -309,6 +334,48 @@
     return db.diapers.splice(i, 1)[0];
   }
 
+  /* Pre-Milch */
+
+  function getBottle(db, id) {
+    var i = indexOfId(db.bottles, id);
+    return i < 0 ? null : db.bottles[i];
+  }
+
+  function addBottle(db, x) {
+    var b = cleanBottle(x);
+    if (!b) return null;
+    if (indexOfId(db.bottles, b.id) >= 0) b.id = makeId();
+    db.bottles.push(b);
+    sortBottles(db.bottles);
+    return b;
+  }
+
+  function updateBottle(db, id, x) {
+    var i = indexOfId(db.bottles, id);
+    if (i < 0) return null;
+    var b = cleanBottle({ id: id, time: x.time, ml: x.ml });
+    if (!b) return null;
+    var old = db.bottles[i];
+    if (old.time === b.time && old.ml === b.ml) return null;
+    db.bottles[i] = b;
+    sortBottles(db.bottles);
+    return b;
+  }
+
+  function deleteBottle(db, id) {
+    var i = indexOfId(db.bottles, id);
+    if (i < 0) return null;
+    return db.bottles.splice(i, 1)[0];
+  }
+
+  // Menge aus dem Formular: nur Ziffern (ein angehängtes „ml“ und Leerzeichen stören nicht). null = ungültig.
+  function parseMl(text) {
+    var t = String(text === null || text === undefined ? '' : text).replace(/\s+/g, '').replace(/ml$/i, '');
+    if (!/^\d{1,4}$/.test(t)) return null;
+    var n = Number(t);
+    return n >= 1 && n <= ML_MAX ? n : null;
+  }
+
   // Sicherung einlesen: nur Fehlendes kommt dazu, nichts wird überschrieben.
   // Fügt aus einer Sicherung dazu, was fehlt. Zweimal dieselbe Sicherung einlesen bringt nichts doppelt:
   // Ein Eintrag gilt als vorhanden, wenn seine Kennung schon da ist oder wenn es hier einen mit gleichem Inhalt gibt.
@@ -351,6 +418,10 @@
     return mergeInto(db.diapers, list || [], cleanDiaper, function (d) { return d.time + ':' + d.kind; }, sortDiapers);
   }
 
+  function mergeBottles(db, list) {
+    return mergeInto(db.bottles, list || [], cleanBottle, function (b) { return b.time + ':' + b.ml; }, sortBottles);
+  }
+
   function makeBackup(db, now) {
     return JSON.stringify({
       app: 'stillen',
@@ -358,13 +429,15 @@
       erstellt: new Date(now).toISOString(),
       anzahl: db.entries.length,
       windeln: db.diapers.length,
+      pre: db.bottles.length,
       entries: db.entries,
       diapers: db.diapers,
+      bottles: db.bottles,
       settings: db.settings
     }, null, 1);
   }
 
-  // Nimmt Sicherungen aller Stände an (auch alte ohne Windeln) und zur Not den rohen Speicherstand.
+  // Nimmt Sicherungen aller Stände an (auch alte ohne Windeln oder Pre-Milch) und zur Not den rohen Speicherstand.
   function parseBackup(text) {
     var p = tryParse(text);
     if (!p.ok || !isObj(p.value) || !Array.isArray(p.value.entries)) return { error: true };
@@ -374,6 +447,7 @@
     return {
       entries: cleanList(p.value.entries, cleanEntry),
       diapers: cleanList(p.value.diapers, cleanDiaper),
+      bottles: cleanList(p.value.bottles, cleanBottle),
       target: TARGETS.indexOf(t) >= 0 ? t : 0
     };
   }
@@ -471,6 +545,13 @@
 
   function diaperSummary(count, wet, stool) {
     return count + (count === 1 ? ' Windel' : ' Windeln') + ' · ' + wet + ' nass · ' + stool + ' Stuhl';
+  }
+
+  function mlText(ml) { return ml + ' ml'; }
+
+  // „Pre-Milch · 2 Mal · 150 ml“
+  function bottleSummary(count, total) {
+    return 'Pre-Milch · ' + count + ' Mal · ' + mlText(total);
   }
 
   function backupText(ts, now) {
@@ -687,14 +768,15 @@
   }
 
   // Verlauf nach Tagen. rows = Stillzeiten mit „gap“ (Abstand zum Beginn des vorherigen Stillens, Minuten),
-  // diapers = Windeln des Tages, wet/stool = wie oft nass bzw. Stuhl.
-  function groupDays(entries, diapers, now, maxDays) {
+  // diapers = Windeln des Tages, wet/stool = wie oft nass bzw. Stuhl,
+  // bottles = Pre-Milch des Tages, ml = Summe der Milliliter. („bottles“ steht hinten, weil es später dazukam.)
+  function groupDays(entries, diapers, now, maxDays, bottles) {
     var map = Object.create(null), order = [];
     function group(ts) {
       var key = dateValue(ts);
       var g = map[key];
       if (!g) {
-        g = map[key] = { key: key, sort: dayStart(ts), label: dayLabel(ts, now), rows: [], diapers: [], wet: 0, stool: 0 };
+        g = map[key] = { key: key, sort: dayStart(ts), label: dayLabel(ts, now), rows: [], diapers: [], wet: 0, stool: 0, bottles: [], ml: 0 };
         order.push(g);
       }
       return g;
@@ -710,25 +792,32 @@
       if (d.kind.indexOf('N') >= 0) g.wet++;
       if (d.kind.indexOf('S') >= 0) g.stool++;
     }
+    bottles = bottles || [];
+    for (i = 0; i < bottles.length; i++) {
+      var b = bottles[i], gb = group(b.time);
+      gb.bottles.push(b);
+      gb.ml += b.ml;
+    }
     order.sort(function (a, b) { return b.sort - a.sort; });
     return { groups: order.slice(0, maxDays), more: order.length > maxDays };
   }
 
   var api = {
     BUILD: BUILD, SCHEMA: SCHEMA, KEY: KEY, KEY_PREV: KEY_PREV, KEY_RESCUE: KEY_RESCUE,
-    MIN: MIN, HOUR: HOUR, LONG: LONG, MAX_MANUAL: MAX_MANUAL, TARGETS: TARGETS,
-    emptyDb: emptyDb, normalizeDb: normalizeDb, cleanEntry: cleanEntry, cleanDiaper: cleanDiaper,
-    sortEntries: sortEntries, sortDiapers: sortDiapers,
+    MIN: MIN, HOUR: HOUR, LONG: LONG, MAX_MANUAL: MAX_MANUAL, TARGETS: TARGETS, ML_MAX: ML_MAX,
+    emptyDb: emptyDb, normalizeDb: normalizeDb, cleanEntry: cleanEntry, cleanDiaper: cleanDiaper, cleanBottle: cleanBottle,
+    sortEntries: sortEntries, sortDiapers: sortDiapers, sortBottles: sortBottles,
     load: load, save: save, makeId: makeId,
     startRunning: startRunning, stopRunning: stopRunning, discardRunning: discardRunning,
     restoreRunning: restoreRunning, toggleSide: toggleSide, toggleRunningSide: toggleRunningSide,
     addEntry: addEntry, updateEntry: updateEntry, deleteEntry: deleteEntry, getEntry: getEntry,
     addDiaper: addDiaper, updateDiaper: updateDiaper, deleteDiaper: deleteDiaper, getDiaper: getDiaper,
-    mergeEntries: mergeEntries, mergeDiapers: mergeDiapers, makeBackup: makeBackup, parseBackup: parseBackup,
+    addBottle: addBottle, updateBottle: updateBottle, deleteBottle: deleteBottle, getBottle: getBottle, parseMl: parseMl,
+    mergeEntries: mergeEntries, mergeDiapers: mergeDiapers, mergeBottles: mergeBottles, makeBackup: makeBackup, parseBackup: parseBackup,
     pad: pad, clock: clock, dateValue: dateValue, daysBetween: daysBetween, minutesBetween: minutesBetween,
     durText: durText, durShort: durShort, gapText: gapText, sinceText: sinceText, lastText: lastText,
     timerText: timerText, longDate: longDate, dayLabel: dayLabel, sideText: sideText, kindText: kindText,
-    diaperSummary: diaperSummary, backupText: backupText,
+    diaperSummary: diaperSummary, mlText: mlText, bottleSummary: bottleSummary, backupText: backupText,
     buildTimes: buildTimes, buildMoment: buildMoment, whenText: whenText, heroInfo: heroInfo, groupDays: groupDays
   };
 

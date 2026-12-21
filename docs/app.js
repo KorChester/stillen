@@ -3,8 +3,8 @@
   'use strict';
 
   var L = window.StillenLogic;
-  var VERSION = '1.1.0';
-  var BUILD = '1.1.0-6508c105';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var VERSION = '1.2.0';
+  var BUILD = '1.2.0-afaf21f3';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -58,6 +58,7 @@
   var toastUntil = 0;     // Uhrzeit, ab der sie nicht mehr gilt (falls das Handy zwischendurch schlief)
   var edit = null;   // offenes Fenster „Eintrag ändern / Nachtragen / Beginn ändern“
   var dia = null;    // offenes Fenster „Wickeln / Windel ändern“
+  var bot = null;    // offenes Fenster „Pre-Milch / Pre-Milch ändern“
 
   // Tipp-Schutz gegen Doppeltipps. Gemessen mit einer Uhr, die nie zurückspringt (auch wenn jemand die Uhrzeit verstellt).
   // Öffnet oder schließt ein Tipp ein Fenster (oder rutscht die Liste), liegt unter dem Finger plötzlich etwas
@@ -106,6 +107,8 @@
     node._tapAt = now;
     return true;
   }
+
+  var lastTouchAt = -1e9;   // letzte Berührung (für das Zurückrollen nach der Tastatur)
 
   /* ---------- Speicher ---------- */
 
@@ -167,7 +170,11 @@
     if (toastUntil && Date.now() >= toastUntil) hideToast();   // war das Handy zwischendurch gesperrt, gilt „Rückgängig“ nicht mehr
     if (store) db = L.load(store).db;
     renderAll();
-    if (db.entries.length || db.diapers.length) askPersist();
+    if (hasData()) askPersist();
+  }
+
+  function hasData() {
+    return db.entries.length + db.diapers.length + db.bottles.length > 0;
   }
 
   // Bittet das Gerät, den Speicher dauerhaft zu schützen. iOS sagt beim ersten Mal oft noch nein,
@@ -194,7 +201,7 @@
   function renderAll() {
     var now = Date.now();
     renderHero(now);
-    renderDiaperCard(now);
+    renderLastCard(now);
     renderList(now);
   }
 
@@ -206,7 +213,9 @@
     hero.classList.toggle('is-running', !!r);
     show($('ic-play'), !r);
     show($('ic-stop'), !!r);
-    setText($('btn-main-label'), r ? 'Fertig' : 'Stillen starten');
+    // „ starten“ steht in einem eigenen Stück: Auf sehr schmalen Handys blendet das Aussehen es aus.
+    setText($('btn-main-word'), r ? 'Fertig' : 'Stillen');
+    setText($('btn-main-extra'), r ? '' : ' starten');
 
     if (r) {
       hero.classList.remove('is-empty');
@@ -228,9 +237,9 @@
     var info = L.heroInfo(db, now);
     hero.classList.toggle('is-empty', !info);
     if (!info) {
-      var onlyDiapers = db.diapers.length > 0;
-      setText($('idle-label'), onlyDiapers ? 'Stillen' : 'Willkommen');
-      setText($('idle-big'), onlyDiapers ? 'Noch kein Eintrag' : 'Noch keine Einträge');
+      var onlyOther = db.diapers.length + db.bottles.length > 0;
+      setText($('idle-label'), onlyOther ? 'Stillen' : 'Willkommen');
+      setText($('idle-big'), onlyOther ? 'Noch kein Eintrag' : 'Noch keine Einträge');
       setText($('idle-detail'), 'Tippe unten auf „Stillen starten“, sobald du anlegst.');
       show($('idle-next'), false);
       return;
@@ -248,15 +257,20 @@
     show($('idle-next'), !!info.next);
   }
 
-  function renderDiaperCard(now) {
-    var last = db.diapers.length ? db.diapers[0] : null;
-    show($('diaper-card'), !!last);
-    if (last) setText($('diaper-last'), L.lastText(last.time, now) + ' · ' + L.kindText(last.kind));
+  // Kleine Karte unter der großen Anzeige: letzte Pre-Milch und letzte Windel (jeweils nur, wenn es eine gibt)
+  function renderLastCard(now) {
+    var bottle = db.bottles.length ? db.bottles[0] : null;
+    var diaper = db.diapers.length ? db.diapers[0] : null;
+    show($('bottle-card'), !!bottle);
+    if (bottle) setText($('bottle-last'), L.lastText(bottle.time, now) + ' · ' + L.mlText(bottle.ml));
+    show($('diaper-card'), !!diaper);
+    if (diaper) setText($('diaper-last'), L.lastText(diaper.time, now) + ' · ' + L.kindText(diaper.kind));
+    show($('last-card'), !!(bottle || diaper));
   }
 
   function renderList(now) {
     lastDayKey = L.dateValue(now);
-    var res = L.groupDays(db.entries, db.diapers, now, daysShown);
+    var res = L.groupDays(db.entries, db.diapers, now, daysShown, db.bottles);
     var frag = document.createDocumentFragment();
 
     if (!res.groups.length) {
@@ -297,6 +311,21 @@
           card.appendChild(b);
         });
 
+        if (g.bottles.length) {
+          var pre = el('div', 'day-diapers');
+          pre.appendChild(el('p', 'dd-summary', L.bottleSummary(g.bottles.length, g.ml)));
+          var preChips = el('div', 'dd-chips');
+          g.bottles.forEach(function (x) {
+            var c = el('button', 'dchip', L.clock(x.time) + ' ' + L.mlText(x.ml));
+            c.type = 'button';
+            c.setAttribute('data-bottle', x.id);
+            c.setAttribute('aria-label', 'Pre-Milch um ' + L.clock(x.time) + ', ' + L.mlText(x.ml) + '. Zum Ändern tippen.');
+            preChips.appendChild(c);
+          });
+          pre.appendChild(preChips);
+          card.appendChild(pre);
+        }
+
         if (g.diapers.length) {
           var box = el('div', 'day-diapers');
           box.appendChild(el('p', 'dd-summary', L.diaperSummary(g.diapers.length, g.wet, g.stool)));
@@ -321,7 +350,7 @@
     list.textContent = '';
     list.appendChild(frag);
     show($('btn-more'), res.more);
-    show($('backup-line'), db.entries.length + db.diapers.length > 0);
+    show($('backup-line'), hasData());
     setText($('backup-when'), 'Zuletzt gesichert: ' + L.backupText(db.lastBackup, now) + ' ·');
   }
 
@@ -330,8 +359,9 @@
     if (toastUntil && now >= toastUntil) hideToast();
     if (L.dateValue(now) !== lastDayKey) renderList(now);
     renderHero(now);
-    renderDiaperCard(now);
+    renderLastCard(now);
     syncDiaperClock(now);
+    syncBottleClock(now);
   }
 
   /* ---------- Kurzmeldung mit „Rückgängig“ ---------- */
@@ -448,8 +478,11 @@
 
   /* ---------- Fenster ---------- */
 
+  var pageY = null;   // wo die Seite stand, als das Fenster aufging
+
   function openDialog(dlg) {
     if (dlg.open) return;
+    pageY = window.scrollY;
     try {
       dlg.showModal();
     } catch (e) {
@@ -468,7 +501,16 @@
 
   function afterDialogClosed() {
     guardSpot();
-    if (!document.querySelector('dialog[open]')) document.documentElement.classList.remove('modal-open');
+    if (document.querySelector('dialog[open]')) return;
+    document.documentElement.classList.remove('modal-open');
+    // Die Tastatur schiebt auf dem iPhone die Seite hinter dem Fenster hoch: danach wieder dorthin, wo sie war.
+    var y = pageY;
+    pageY = null;
+    if (y === null || Math.abs(window.scrollY - y) < 2) return;
+    window.scrollTo(0, y);
+    setTimeout(function () {   // noch einmal, wenn die Tastatur ganz weg ist – außer sie ist schon weitergerollt oder ein Fenster ist offen
+      if (pageY === null && Math.abs(window.scrollY - y) > 2 && ticks() - lastTouchAt > 350) window.scrollTo(0, y);
+    }, 350);
   }
 
   function closeOnBackdrop(ev) {
@@ -838,6 +880,184 @@
     });
   }
 
+  /* ---------- Pre-Milch (Fläschchen mit Menge) ---------- */
+
+  function setMl(n) {
+    $('bottle-ml').value = n > 0 ? String(n) : '';
+  }
+
+  function openBottle(mode, id) {
+    hideToast();
+    var now = Date.now();
+    var entry = null, time = now;
+    var ml = db.bottles.length ? db.bottles[0].ml : 0;   // Vorschlag: die Menge vom letzten Mal
+    if (mode === 'entry') {
+      entry = L.getBottle(db, id);
+      if (!entry) { refresh(); return; }
+      time = entry.time;
+      ml = entry.ml;
+    }
+    bot = {
+      mode: mode,
+      id: entry ? entry.id : null,
+      original: entry ? entry.time : null,
+      before: entry ? { id: entry.id, time: entry.time, ml: entry.ml } : null,
+      touched: false,       // Datum oder Uhrzeit angefasst: nicht mehr „jetzt“, sondern was im Formular steht
+      dateTouched: false    // Datum von Hand gewählt: gilt wörtlich
+    };
+    $('dlg-bottle').setAttribute('data-mode', mode);
+    setText($('bottle-title'), mode === 'new' ? 'Pre-Milch' : 'Pre-Milch ändern');
+    setField($('bottle-date'), L.dateValue(time));
+    $('bottle-date').max = L.dateValue(now);
+    setField($('bottle-time'), L.clock(time));
+    setMl(ml);
+    show($('bottle-delete'), mode === 'entry');
+    disarm($('bottle-delete'), 'Eintrag löschen');
+    setNote('bottle-note', '', false);
+    openDialog($('dlg-bottle'));
+  }
+
+  // Solange beim neuen Eintrag niemand die Uhrzeit anfasst, zeigt das Fenster die aktuelle Zeit.
+  function syncBottleClock(now) {
+    if (!bot || bot.mode !== 'new' || bot.touched || !$('dlg-bottle').open) return;
+    var dv = L.dateValue(now), tv = L.clock(now);
+    if ($('bottle-date').value !== dv) setField($('bottle-date'), dv);
+    if ($('bottle-date').max !== dv) $('bottle-date').max = dv;
+    if ($('bottle-time').value !== tv) setField($('bottle-time'), tv);
+  }
+
+  function resolveBottle(now) {
+    var r = L.buildMoment({ date: $('bottle-date').value, time: $('bottle-time').value, dateFixed: bot.dateTouched }, bot.original, now);
+    if (!r.error && !bot.dateTouched && $('bottle-date').value !== r.date) setField($('bottle-date'), r.date);
+    return r;
+  }
+
+  // Hinweis unter den Feldern: Fehler bei der Zeit – oder für welchen Tag notiert wird, wenn es nicht heute ist
+  function showBottleTime(now) {
+    var r = resolveBottle(now);
+    if (r.error) {
+      setNote('bottle-note', r.error, true);
+      return;
+    }
+    setNote('bottle-note', r.date !== L.dateValue(now) ? 'Für ' + L.whenText(r.time, now) + '.' : '', false);
+  }
+
+  function onBottleTouched(ev) {
+    if (!bot) return;
+    bot.touched = true;
+    if (ev && ev.type === 'focus') return;   // Feld geöffnet: ab jetzt läuft die Uhrzeit nicht mehr von selbst mit
+    if (ev && ev.target && ev.target.id === 'bottle-date') bot.dateTouched = true;
+    showBottleTime(Date.now());
+  }
+
+  // Im Feld steht meist schon die Menge vom letzten Mal. Wer es antippt und „90“ tippt, meint 90 – nicht „6090“.
+  // Deshalb ist die alte Zahl beim Antippen markiert, und das Erste, was getippt wird, ersetzt sie
+  // (auch wenn das Handy die Markierung nicht setzt). Ein zweiter Tipp ins Feld ändert einzelne Ziffern.
+  function onBottleMlFocus() {
+    if (!bot) return;
+    var input = $('bottle-ml');
+    bot.oldMl = input.value;
+    bot.focusAt = ticks();
+    setTimeout(function () {
+      try { if (document.activeElement === input) input.setSelectionRange(0, input.value.length); } catch (e) { /* nicht schlimm */ }
+    }, 0);
+  }
+
+  function onBottleMlClick() {
+    if (bot && bot.focusAt !== undefined && ticks() - bot.focusAt > 600) bot.oldMl = '';
+  }
+
+  // Im Mengenfeld zählen nur Ziffern (höchstens drei)
+  function onBottleMl(ev) {
+    if (!bot) return;
+    var input = $('bottle-ml');
+    var text = input.value.replace(/\D+/g, '');
+    var old = bot.oldMl || '';
+    if (ev && old && text.length > old.length && text.indexOf(old) === 0) text = text.slice(old.length);
+    bot.oldMl = '';
+    var clean = text.slice(0, 3);
+    if (clean !== input.value) input.value = clean;
+    if (bot.touched) showBottleTime(Date.now()); else setNote('bottle-note', '', false);
+  }
+
+  function onBottleStep(delta) {
+    if (!bot) return;
+    var cur = L.parseMl($('bottle-ml').value) || 0;
+    setMl(Math.max(0, Math.min(L.ML_MAX, cur + delta)));
+    onBottleMl();
+  }
+
+  function onBottleSubmit(ev) {
+    ev.preventDefault();
+    if (!bot) return;
+    var now = Date.now();
+    var ml = L.parseMl($('bottle-ml').value);
+    if (ml === null) {
+      setNote('bottle-note', 'Bitte die Menge in Milliliter eintragen.', true);
+      return;
+    }
+    var mode = bot.mode, id = bot.id, before = bot.before;
+    var time;
+    if (mode === 'new' && !bot.touched) {
+      time = now;
+    } else {
+      var r = resolveBottle(now);
+      if (r.error) {
+        setNote('bottle-note', r.error, true);
+        return;
+      }
+      time = r.time;
+    }
+    var res, changedElsewhere = false;
+    if (mode === 'new') {
+      res = mutate(function (d) { return L.addBottle(d, { time: time, ml: ml }) || false; });
+    } else {
+      res = mutate(function (d) {
+        var cur = L.getBottle(d, id);
+        if (!cur || cur.time !== before.time || cur.ml !== before.ml) { changedElsewhere = true; return false; }
+        return L.updateBottle(d, id, { time: time, ml: ml }) || false;
+      });
+    }
+    if (res === undefined) {
+      setNote('bottle-note', 'Konnte nicht speichern. Bitte noch einmal versuchen.', true);
+      return;
+    }
+    closeDialog($('dlg-bottle'));
+    if (changedElsewhere) {
+      toast('Inzwischen woanders geändert – bitte noch einmal ansehen.');
+      return;
+    }
+    if (mode === 'new' && res) {
+      var added = res;
+      toast('Pre-Milch notiert · ' + L.mlText(added.ml), function () {
+        return mutate(function (d) { return L.deleteBottle(d, added.id) ? true : false; });
+      });
+    } else if (mode === 'entry' && res && before) {
+      toast('Gespeichert', function () {
+        return mutate(function (d) { return L.updateBottle(d, before.id, before) ? true : false; });
+      });
+    }
+  }
+
+  function onBottleDelete() {
+    twoTap($('bottle-delete'), 'Eintrag löschen', 'Wirklich löschen?', function () {
+      if (!bot || !bot.id) return;
+      var id = bot.id;
+      var removed = null;
+      var ok = mutate(function (d) { removed = L.deleteBottle(d, id); return !!removed; });
+      if (ok === undefined) {
+        setNote('bottle-note', 'Konnte nicht löschen. Bitte noch einmal versuchen.', true);
+        return;
+      }
+      closeDialog($('dlg-bottle'));
+      if (removed) {
+        toast('Gelöscht', function () {
+          return mutate(function (d) { return L.addBottle(d, removed) ? true : false; });
+        });
+      }
+    });
+  }
+
   /* ---------- Einstellungen und Sicherung ---------- */
 
   function openSettings() {
@@ -849,12 +1069,14 @@
   }
 
   function countText() {
-    var n = db.entries.length, w = db.diapers.length;
-    if (!n && !w) return 'Noch keine Einträge';
+    var n = db.entries.length, w = db.diapers.length, p = db.bottles.length;
+    if (!n && !w && !p) return 'Noch keine Einträge';
     var parts = [];
     if (n) parts.push(n + (n === 1 ? ' Stillzeit' : ' Stillzeiten'));
     if (w) parts.push(w + (w === 1 ? ' Windel' : ' Windeln'));
-    var first = Math.min(n ? db.entries[n - 1].start : Infinity, w ? db.diapers[w - 1].time : Infinity);
+    if (p) parts.push(p + ' Mal Pre-Milch');
+    var first = Math.min(n ? db.entries[n - 1].start : Infinity, w ? db.diapers[w - 1].time : Infinity,
+      p ? db.bottles[p - 1].time : Infinity);
     return parts.join(' · ') + ' seit ' + L.longDate(first);
   }
 
@@ -952,7 +1174,7 @@
       }
       var added = 0;
       var res = mutate(function (d) {
-        added = L.mergeEntries(d, parsed.entries) + L.mergeDiapers(d, parsed.diapers);
+        added = L.mergeEntries(d, parsed.entries) + L.mergeDiapers(d, parsed.diapers) + L.mergeBottles(d, parsed.bottles);
         var changed = added > 0;
         if (!d.settings.target && parsed.target) { d.settings.target = parsed.target; changed = true; }
         return changed;
@@ -1049,9 +1271,13 @@
 
   function bind() {
     document.addEventListener('click', tapShield, true);
+    ['touchstart', 'touchmove', 'wheel'].forEach(function (type) {
+      document.addEventListener(type, function () { lastTouchAt = ticks(); }, { passive: true });
+    });
 
     $('btn-main').addEventListener('click', onMain);
     $('btn-diaper').addEventListener('click', function () { openDiaper('new'); });
+    $('btn-bottle').addEventListener('click', function () { openBottle('new'); });
     $('btn-settings').addEventListener('click', openSettings);
     $('btn-add').addEventListener('click', function () { openEdit('new'); });
     $('btn-adjust').addEventListener('click', function () { openEdit('running'); });
@@ -1064,7 +1290,9 @@
       var row = t.closest('.row');
       if (row) { openEdit('entry', row.getAttribute('data-id')); return; }
       var chip = t.closest('.dchip');
-      if (chip) openDiaper('entry', chip.getAttribute('data-diaper'));
+      if (!chip) return;
+      if (chip.hasAttribute('data-bottle')) openBottle('entry', chip.getAttribute('data-bottle'));
+      else openDiaper('entry', chip.getAttribute('data-diaper'));
     });
     $('btn-more').addEventListener('click', function () {
       if (!fresh(this)) return;
@@ -1105,6 +1333,25 @@
     $('dlg-diaper').addEventListener('click', closeOnBackdrop);
     $('dlg-diaper').addEventListener('close', function () {
       if (!$('dlg-diaper').open) dia = null;
+      afterDialogClosed();
+    });
+
+    $('bottle-form').addEventListener('submit', onBottleSubmit);
+    $('bottle-cancel').addEventListener('click', function () { closeDialog($('dlg-bottle')); });
+    $('bottle-delete').addEventListener('click', onBottleDelete);
+    $('bottle-minus').addEventListener('click', function () { onBottleStep(-10); });
+    $('bottle-plus').addEventListener('click', function () { onBottleStep(10); });
+    $('bottle-ml').addEventListener('input', onBottleMl);
+    $('bottle-ml').addEventListener('focus', onBottleMlFocus);
+    $('bottle-ml').addEventListener('click', onBottleMlClick);
+    ['bottle-date', 'bottle-time'].forEach(function (id) {
+      $(id).addEventListener('input', onBottleTouched);
+      $(id).addEventListener('change', onBottleTouched);
+      $(id).addEventListener('focus', onBottleTouched);
+    });
+    $('dlg-bottle').addEventListener('click', closeOnBackdrop);
+    $('dlg-bottle').addEventListener('close', function () {
+      if (!$('dlg-bottle').open) bot = null;
       afterDialogClosed();
     });
 
@@ -1159,7 +1406,7 @@
         if (res.source === 'prev') toast('Die Einträge wurden wiederhergestellt.');
         else showError('Die gespeicherten Daten waren beschädigt. Falls du eine Sicherung hast: Einstellungen → Sicherung einlesen.');
       }
-      if (isStandalone() || db.entries.length || db.diapers.length) askPersist();
+      if (isStandalone() || hasData()) askPersist();
     }
     bind();
     renderAll();

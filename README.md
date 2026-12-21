@@ -1,10 +1,10 @@
 # Stillen
 
-Einfache iPhone-App zum Notieren: Stillzeiten (Start und Ende, Seite, Abstände) und Windeln (nass, Stuhl, beides).
+Einfache iPhone-App zum Notieren: Stillzeiten (Start und Ende, Seite, Abstände), Pre-Milch (Milliliter) und Windeln (nass, Stuhl, beides).
 
-Adresse: https://korchester.github.io/stillen/ (diese nutzt die App auf dem iPhone)
+Adresse: https://korchester.github.io/stillen/
 
-Zweite Adresse über Vercel: https://stillen-mu.vercel.app/ (gleiche App, gleiche Fassung)
+Zweite Adresse über Vercel: https://stillen-mu.vercel.app/ (gleiche App, gleiche Fassung). Diese ist auf dem iPhone installiert, dort liegen die Einträge.
 
 Wichtig: Jede Adresse hat ihren eigenen Speicher. Einträge der einen Adresse sind auf der anderen nicht zu sehen. Wer umziehen möchte: „Sicherung erstellen“ und auf der anderen Adresse „Sicherung einlesen“.
 
@@ -19,6 +19,7 @@ Wichtig: Jede Adresse hat ihren eigenen Speicher. Einträge der einen Adresse si
 
 - **Stillen starten / Fertig**: Die Uhr läuft weiter, auch wenn das Handy gesperrt oder die App zu ist. Seite (Links/Rechts) ist freiwillig.
 - **Wickeln**: antippen, dann „Nass“, „Stuhl“ oder „Beides“. Das wird sofort mit der aktuellen Uhrzeit gespeichert. Für eine frühere Windel vorher Datum oder Uhrzeit ändern.
+- **Pre**: Pre-Milch mit Menge eintragen. Die Zahl antippen und eintippen oder mit −10/+10 ändern, dann „Speichern“. Vorgeschlagen wird die Menge vom letzten Mal.
 - **Nachtragen**: vergessene Stillzeit eintragen.
 - **Ändern oder löschen**: Eintrag oder Windel antippen. Löschen braucht zwei Tipps. Nach jeder Aktion gibt es kurz „Rückgängig“.
 - **Einstellungen** (oben rechts): „Nächstes Stillen anzeigen“ und die Sicherung.
@@ -56,7 +57,7 @@ Wichtig: Nach jeder Änderung muss `version.mjs` laufen (macht das Skript). Die 
 
 Eine neue Fassung lädt das iPhone im Hintergrund, prüft sie vollständig und zeigt sie beim nächsten Öffnen. Die Einträge bleiben dabei erhalten.
 
-Die Adresse der App und der Speichername (`stillen.daten.v1`) dürfen sich nie ändern, sonst wäre der Speicher leer. Deshalb bleibt die GitHub-Adresse bestehen, auch wenn es die App zusätzlich bei Vercel gibt.
+Die Adresse der App und der Speichername (`stillen.daten.v1`) dürfen sich nie ändern, sonst wäre der Speicher leer. Deshalb bleiben beide Adressen bestehen, vor allem die bei Vercel.
 
 ## Selbst testen
 

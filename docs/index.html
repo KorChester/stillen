@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de" data-fassung="1.1.0-6508c105">
+<html lang="de" data-fassung="1.2.0-afaf21f3">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -57,9 +57,15 @@
     </div>
   </section>
 
-  <section class="mini card" id="diaper-card" hidden>
-    <span class="mini-label">Letzte Windel</span>
-    <span class="mini-value" id="diaper-last"></span>
+  <section class="mini card" id="last-card" hidden>
+    <p class="mini-row" id="bottle-card" hidden>
+      <span class="mini-label">Pre-Milch</span>
+      <span class="mini-value" id="bottle-last"></span>
+    </p>
+    <p class="mini-row" id="diaper-card" hidden>
+      <span class="mini-label">Windel</span>
+      <span class="mini-value" id="diaper-last"></span>
+    </p>
   </section>
 
   <section class="history" aria-labelledby="history-title">
@@ -84,8 +90,9 @@
     <button type="button" class="main-btn" id="btn-main">
       <span class="ic" id="ic-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path class="fill" d="M8 5.2v13.6L19 12z"/></svg></span>
       <span class="ic" id="ic-stop" aria-hidden="true" hidden><svg viewBox="0 0 24 24" width="22" height="22"><rect class="fill" x="6" y="6" width="12" height="12" rx="2.5"/></svg></span>
-      <span id="btn-main-label">Stillen starten</span>
+      <span id="btn-main-label"><span id="btn-main-word">Stillen</span><span id="btn-main-extra"> starten</span></span>
     </button>
+    <button type="button" class="side-btn slim" id="btn-bottle" aria-label="Pre-Milch eintragen">Pre</button>
     <button type="button" class="side-btn" id="btn-diaper">Wickeln</button>
   </div>
 </nav>
@@ -174,6 +181,41 @@
     <p class="preview" id="diaper-note" aria-live="polite"></p>
     <button type="submit" class="primary" id="diaper-save" hidden>Speichern</button>
     <button type="button" class="link danger center" id="diaper-delete" hidden>Eintrag löschen</button>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="dlg-bottle" aria-labelledby="bottle-title">
+  <form class="sheet-inner" id="bottle-form" novalidate>
+    <div class="sheet-head">
+      <h2 id="bottle-title" tabindex="-1" autofocus>Pre-Milch</h2>
+      <button type="button" class="link" id="bottle-cancel">Abbrechen</button>
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label for="bottle-date">Datum</label>
+        <input type="date" id="bottle-date">
+      </div>
+      <div class="field">
+        <label for="bottle-time">Uhrzeit</label>
+        <input type="time" id="bottle-time">
+      </div>
+    </div>
+    <div class="field">
+      <label for="bottle-ml">Menge in Milliliter</label>
+      <div class="amount">
+        <button type="button" class="step" id="bottle-minus" aria-label="10 Milliliter weniger">−10</button>
+        <label class="amount-box" for="bottle-ml">
+          <span class="amount-inner">
+            <input type="text" id="bottle-ml" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done" placeholder="0">
+            <span class="unit" aria-hidden="true">ml</span>
+          </span>
+        </label>
+        <button type="button" class="step" id="bottle-plus" aria-label="10 Milliliter mehr">+10</button>
+      </div>
+    </div>
+    <p class="preview" id="bottle-note" aria-live="polite"></p>
+    <button type="submit" class="primary" id="bottle-save">Speichern</button>
+    <button type="button" class="link danger center" id="bottle-delete" hidden>Eintrag löschen</button>
   </form>
 </dialog>
 

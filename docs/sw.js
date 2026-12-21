@@ -2,19 +2,19 @@
    VERSION und FILES setzt werkzeuge/version.mjs (läuft in aktualisieren.sh). */
 'use strict';
 
-var VERSION = '1.1.0-6508c105';
+var VERSION = '1.2.0-afaf21f3';
 var CACHE = 'stillen-' + VERSION;
 // Datei → Prüfsumme (SHA-256). Eine neue Fassung wird nur übernommen, wenn jede Datei genau so ankommt.
 // So landet nie eine Mischung aus alten und neuen Dateien im Offline-Speicher.
 var FILES = {
-  "./app.css": "52620516ba449c95453225e41cd3d9e4d3bd9a2a52988a41ba2b2129029cc0cb",
-  "./app.js": "5b2598e41bb94150b9b0f36cf0e327d2fddb97a7ba8b564cfbef37ef598ccce9",
+  "./app.css": "0cdffa3661cf23067100805b1212403addc073d458123daff2c4fa3414802fe8",
+  "./app.js": "4628e97bd56885f9f9af1e365006e491fe42a93514d05fabb2b6e7e431a88fa5",
   "./icon-180.png": "f0cd3ef1a68400a0215375f3c82e3c02f6371babc2eb28e6d58ab137aff1751a",
   "./icon-192.png": "c5a8414da8229af4f76156a79c136150c31f9533359bb6bfeacdc0be0e45f6c6",
   "./icon-512.png": "8d37c0af4798c1a8bb377a9181513168715e4ee97e63611119234bd3b5fd3499",
   "./icon-maskable-512.png": "f952ae1797a87b43b95d228f0f9fc8d7edec264f58222369109196e4f34d521a",
-  "./index.html": "3d4f68a83d5b86ca8c3bab60337f58f6120f13ce602636e2879e39b5bb7bf267",
-  "./logic.js": "524830ffa44fab3cf0f2a806441498dc13b011caf07cb92103d79d0b7e269b7a",
+  "./index.html": "cb1999afce5be0d2aea52f6d8a6ab4444b496302a21f1cccee50a78cb3dce6d0",
+  "./logic.js": "6b59692b315be05608bbf3bdceb6b443157b948d7400e22a8f878918819fdbe7",
   "./manifest.webmanifest": "169992e732f4b0090e527840d010668c5225779e0e72ad9cddbe7533741bb673"
 };
 var NAMES = Object.keys(FILES);

@@ -2,6 +2,8 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const code = fs.readFileSync(new URL('../docs/logic.js', import.meta.url), 'utf8');
 vm.runInThisContext(code, { filename: 'logic.js' });
@@ -664,7 +666,7 @@ test('Verlauf: Stillzeiten und Windeln nach Tagen', () => {
 });
 
 /* ---------- Umstieg von Stand 1 (ohne Windeln) ---------- */
-test('Alter Stand 1 wird gelesen und als Stand 2 gespeichert', () => {
+test('Alter Stand 1 wird gelesen und im heutigen Stand gespeichert', () => {
   const s = new Mem();
   const alt = { v: 1, entries: [{ id: 'a1', start: t('2026-12-19T10:00'), end: t('2026-12-19T10:20'), side: 'L' }], running: { start: t('2026-12-19T12:00'), side: 'R' }, settings: { target: 180 }, lastBackup: t('2026-12-18T10:00') };
   s.setItem(L.KEY, JSON.stringify(alt));
@@ -678,7 +680,8 @@ test('Alter Stand 1 wird gelesen und als Stand 2 gespeichert', () => {
   L.addDiaper(r.db, { time: t('2026-12-19T12:30'), kind: 'N' });
   L.save(s, r.db);
   const neu = JSON.parse(s.getItem(L.KEY));
-  assert.equal(neu.v, 2);
+  assert.equal(neu.v, L.SCHEMA);
+  assert.deepEqual(neu.bottles, []);
   assert.equal(neu.entries[0].id, 'a1');
   assert.equal(neu.diapers.length, 1);
   assert.equal(JSON.parse(s.getItem(L.KEY_PREV)).v, 1, 'alter Stand liegt als Kopie daneben');
@@ -777,11 +780,11 @@ test('Zufällige Abläufe zerstören nichts', () => {
   let seed = 42;
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   let now = t('2026-12-01T00:00');
-  let expected = 0, expectedD = 0;
-  for (let i = 0; i < 4000; i++) {
+  let expected = 0, expectedD = 0, expectedB = 0, expectedMl = 0;
+  for (let i = 0; i < 5000; i++) {
     now += Math.floor(rnd() * 90) * MIN + 1000;
     const db = L.load(s).db;
-    const op = Math.floor(rnd() * 10);
+    const op = Math.floor(rnd() * 13);
     let changed = false;
     if (op === 0) changed = L.startRunning(db, now);
     else if (op === 1) { if (L.stopRunning(db, now)) { changed = true; expected++; } }
@@ -793,19 +796,240 @@ test('Zufällige Abläufe zerstören nichts', () => {
     else if (op === 7) { if (L.addDiaper(db, { time: now - Math.floor(rnd() * 30) * MIN, kind: ['N', 'S', 'NS'][Math.floor(rnd() * 3)] })) { changed = true; expectedD++; } }
     else if (op === 8 && db.diapers.length) { L.deleteDiaper(db, db.diapers[Math.floor(rnd() * db.diapers.length)].id); changed = true; expectedD--; }
     else if (op === 9 && db.diapers.length) { const d = db.diapers[Math.floor(rnd() * db.diapers.length)]; changed = !!L.updateDiaper(db, d.id, { time: d.time - MIN, kind: d.kind === 'N' ? 'S' : 'N' }); }
+    else if (op === 10) { const ml = 10 + Math.floor(rnd() * 20) * 10; if (L.addBottle(db, { time: now - Math.floor(rnd() * 30) * MIN, ml })) { changed = true; expectedB++; expectedMl += ml; } }
+    else if (op === 11 && db.bottles.length) { const gone = L.deleteBottle(db, db.bottles[Math.floor(rnd() * db.bottles.length)].id); changed = true; expectedB--; expectedMl -= gone.ml; }
+    else if (op === 12 && db.bottles.length) { const b = db.bottles[Math.floor(rnd() * db.bottles.length)]; if (L.updateBottle(db, b.id, { time: b.time - MIN, ml: b.ml + 5 })) { changed = true; expectedMl += 5; } }
     if (changed) L.save(s, db);
     const check = L.load(s).db;
     assert.equal(check.entries.length, expected);
     assert.equal(check.diapers.length, expectedD);
+    assert.equal(check.bottles.length, expectedB);
+    assert.equal(check.bottles.reduce((n, b) => n + b.ml, 0), expectedMl, 'Summe der Milliliter stimmt');
+    assert.equal(new Set(check.bottles.map((b) => b.id)).size, check.bottles.length, 'Pre-Kennungen eindeutig');
+    for (let k = 1; k < check.bottles.length; k++) assert.ok(check.bottles[k - 1].time >= check.bottles[k].time, 'Pre-Milch sortiert');
     assert.equal(new Set(check.entries.map((e) => e.id)).size, check.entries.length, 'Kennungen eindeutig');
     assert.equal(new Set(check.diapers.map((d) => d.id)).size, check.diapers.length, 'Windel-Kennungen eindeutig');
     for (let k = 1; k < check.entries.length; k++) assert.ok(check.entries[k - 1].start >= check.entries[k].start, 'sortiert');
     for (let k = 1; k < check.diapers.length; k++) assert.ok(check.diapers[k - 1].time >= check.diapers[k].time, 'Windeln sortiert');
-    const g = L.groupDays(check.entries, check.diapers, now, 1e9);
+    const g = L.groupDays(check.entries, check.diapers, now, 1e9, check.bottles);
     assert.equal(g.groups.reduce((n, x) => n + x.rows.length, 0), expected, 'Verlauf zeigt alle Stillzeiten');
     assert.equal(g.groups.reduce((n, x) => n + x.diapers.length, 0), expectedD, 'Verlauf zeigt alle Windeln');
+    assert.equal(g.groups.reduce((n, x) => n + x.bottles.length, 0), expectedB, 'Verlauf zeigt alle Pre-Einträge');
+    assert.equal(g.groups.reduce((n, x) => n + x.ml, 0), expectedMl, 'Tagessummen ergeben die Gesamtmenge');
     for (let k = 1; k < g.groups.length; k++) assert.ok(g.groups[k - 1].key > g.groups[k].key, 'Tage absteigend');
   }
+});
+
+/* ---------- Pre-Milch (Stand 3) ---------- */
+test('Pre-Milch: hinzufügen, ändern, löschen', () => {
+  const db = L.emptyDb();
+  assert.equal(db.v, 3);
+  assert.deepEqual(db.bottles, []);
+  const a = L.addBottle(db, { time: t('2026-12-21T10:00'), ml: 60 });
+  const b = L.addBottle(db, { time: t('2026-12-21T13:30'), ml: 90 });
+  const c = L.addBottle(db, { time: t('2026-12-20T22:15'), ml: 45 });
+  assert.deepEqual(db.bottles.map((x) => x.ml), [90, 60, 45], 'neueste zuerst');
+  assert.ok(a.id && b.id && c.id && new Set([a.id, b.id, c.id]).size === 3);
+  assert.equal(L.getBottle(db, a.id).ml, 60);
+  assert.equal(L.getBottle(db, 'gibtsnicht'), null);
+  // ungültig: nichts kommt dazu
+  for (const bad of [{ time: t('2026-12-21T10:00') }, { time: t('2026-12-21T10:00'), ml: 0 }, { time: t('2026-12-21T10:00'), ml: -5 },
+    { time: t('2026-12-21T10:00'), ml: 1000 }, { time: t('2026-12-21T10:00'), ml: 60.5 }, { time: t('2026-12-21T10:00'), ml: 'viel' },
+    { time: t('2026-12-21T10:00'), ml: NaN }, { time: 5, ml: 60 }, { ml: 60 }, null, 'x', []]) {
+    assert.equal(L.addBottle(db, bad), null, JSON.stringify(bad));
+  }
+  assert.equal(db.bottles.length, 3);
+  assert.equal(L.addBottle(db, { time: t('2026-12-21T09:00'), ml: '75' }).ml, 75, 'Ziffern als Text gehen');
+  assert.equal(L.addBottle(db, { time: t('2026-12-21T08:00'), ml: 1 }).ml, 1);
+  assert.equal(L.addBottle(db, { time: t('2026-12-21T07:00'), ml: 999 }).ml, 999);
+  assert.equal(db.bottles.length, 6);
+  // gleiche Kennung noch einmal: bekommt eine neue
+  const twin = L.addBottle(db, { id: a.id, time: t('2026-12-21T06:00'), ml: 30 });
+  assert.notEqual(twin.id, a.id);
+  // ändern
+  const up = L.updateBottle(db, a.id, { time: t('2026-12-21T14:00'), ml: 70 });
+  assert.deepEqual([up.id, up.time, up.ml], [a.id, t('2026-12-21T14:00'), 70]);
+  assert.equal(db.bottles[0].id, a.id, 'neu einsortiert');
+  assert.equal(L.updateBottle(db, a.id, { time: t('2026-12-21T14:00'), ml: 70 }), null, 'nichts geändert');
+  assert.equal(L.updateBottle(db, a.id, { time: t('2026-12-21T14:00'), ml: 0 }), null, 'ungültige Menge');
+  assert.equal(L.getBottle(db, a.id).ml, 70);
+  assert.equal(L.updateBottle(db, 'gibtsnicht', { time: t('2026-12-21T14:00'), ml: 70 }), null);
+  // löschen und zurückholen
+  const gone = L.deleteBottle(db, b.id);
+  assert.equal(gone.ml, 90);
+  assert.equal(L.getBottle(db, b.id), null);
+  assert.equal(L.deleteBottle(db, b.id), null);
+  assert.equal(L.addBottle(db, gone).id, b.id, 'Rückgängig behält die Kennung');
+});
+test('Pre-Milch: Menge aus dem Formular', () => {
+  assert.equal(L.parseMl('60'), 60);
+  assert.equal(L.parseMl(' 120 '), 120);
+  assert.equal(L.parseMl('90 ml'), 90);
+  assert.equal(L.parseMl('90ML'), 90);
+  assert.equal(L.parseMl('005'), 5);
+  assert.equal(L.parseMl('999'), 999);
+  for (const bad of ['', ' ', '0', '000', '1000', '-5', '60,5', '60.5', 'abc', '6o', '1e2', null, undefined, '12 34 5']) {
+    assert.equal(L.parseMl(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(L.parseMl(75), 75);
+  assert.equal(L.mlText(60), '60 ml');
+  assert.equal(L.bottleSummary(1, 60), 'Pre-Milch · 1 Mal · 60 ml');
+  assert.equal(L.bottleSummary(3, 210), 'Pre-Milch · 3 Mal · 210 ml');
+});
+test('Stand 2 (ohne Pre-Milch) wird gelesen und als Stand 3 gespeichert', () => {
+  const s = new Mem();
+  const alt = { v: 2, entries: [{ id: 'a1', start: t('2026-12-19T10:00'), end: t('2026-12-19T10:20'), side: 'L' }],
+    diapers: [{ id: 'd1', time: t('2026-12-19T11:00'), kind: 'NS' }], running: { start: t('2026-12-19T12:00'), side: 'R' },
+    settings: { target: 180 }, lastBackup: t('2026-12-18T09:00') };
+  const text = JSON.stringify(alt);
+  s.setItem(L.KEY, text);
+  const r = L.load(s);
+  assert.equal(r.tooNew, false);
+  assert.deepEqual(r.db.entries, alt.entries);
+  assert.deepEqual(r.db.diapers, alt.diapers);
+  assert.deepEqual(r.db.bottles, []);
+  assert.deepEqual(r.db.running, alt.running);
+  assert.deepEqual([r.db.settings.target, r.db.lastBackup], [180, alt.lastBackup]);
+  assert.equal(s.getItem(L.KEY), text, 'Lesen allein ändert den Speicher nicht');
+  L.addBottle(r.db, { time: t('2026-12-19T12:30'), ml: 60 });
+  L.save(s, r.db);
+  const neu = JSON.parse(s.getItem(L.KEY));
+  assert.equal(neu.v, 3);
+  assert.deepEqual(neu.entries, alt.entries);
+  assert.deepEqual(neu.diapers, alt.diapers);
+  assert.deepEqual(neu.running, alt.running);
+  assert.equal(neu.bottles.length, 1);
+  assert.equal(s.getItem(L.KEY_PREV), text, 'der alte Stand liegt unverändert als Kopie daneben');
+  // noch einmal laden: alles da
+  const again = L.load(s).db;
+  assert.deepEqual([again.entries.length, again.diapers.length, again.bottles.length], [1, 1, 1]);
+});
+test('Schutz gegen Verschwinden gilt auch für Pre-Milch', () => {
+  const s = new Mem();
+  const db = sample(3);
+  for (let i = 0; i < 5; i++) L.addBottle(db, { time: t('2026-12-19T10:00') + i * MIN, ml: 60 + i });
+  L.save(s, db);
+  const less = L.load(s).db;
+  less.bottles = less.bottles.slice(0, 3);
+  assert.throws(() => L.save(s, less), (e) => e.code === 'shrink');
+  assert.equal(L.load(s).db.bottles.length, 5);
+  const one = L.load(s).db;
+  L.deleteBottle(one, one.bottles[0].id);
+  assert.equal(L.save(s, one), true, 'eine einzelne löschen geht');
+  assert.equal(L.load(s).db.bottles.length, 4);
+  // ein Stand ganz ohne das Feld (wie ihn eine alte Fassung schriebe) würde alle auf einmal wegnehmen: abgelehnt
+  const old = L.load(s).db;
+  delete old.bottles;
+  assert.throws(() => L.save(s, L.normalizeDb(old)), (e) => e.code === 'shrink');
+  assert.equal(L.load(s).db.bottles.length, 4);
+});
+test('Fassung 1.1 (echter Code aus dem Verlauf) schreibt nicht in Stand 3, 1.2 liest Stand 2 verlustfrei', () => {
+  let oldCode;
+  try {
+    oldCode = execFileSync('git', ['-C', fileURLToPath(new URL('..', import.meta.url)), 'show', '5d2c4ef:docs/logic.js'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch (e) {
+    console.log('   (übersprungen: Fassung 1.1 nicht im Verlauf gefunden)');
+    return;
+  }
+  const ctx = { crypto: globalThis.crypto };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(oldCode, ctx, { filename: 'logic-1.1.js' });
+  const OLD = ctx.StillenLogic;
+  assert.equal(OLD.SCHEMA, 2);
+  const s = new Mem();
+  // 1.1 legt Daten an
+  const d = OLD.load(s).db;
+  OLD.addEntry(d, { start: t('2026-12-21T08:00'), end: t('2026-12-21T08:20'), side: 'L' });
+  OLD.addDiaper(d, { time: t('2026-12-21T08:30'), kind: 'N' });
+  OLD.startRunning(d, t('2026-12-21T11:00'));
+  OLD.save(s, d);
+  const v2 = s.getItem(L.KEY);
+  assert.equal(JSON.parse(v2).v, 2);
+  // 1.2 liest sie vollständig, ergänzt Pre-Milch und schreibt Stand 3
+  const n = L.load(s).db;
+  assert.equal(JSON.stringify([n.entries, n.diapers, n.running]), JSON.stringify([d.entries, d.diapers, d.running]));
+  L.addBottle(n, { time: t('2026-12-21T11:05'), ml: 80 });
+  L.save(s, n);
+  const v3 = s.getItem(L.KEY);
+  assert.equal(JSON.parse(v3).v, 3);
+  // eine noch offene Seite der Fassung 1.1 sieht „zu neu“ und schreibt nichts mehr
+  const o = OLD.load(s);
+  assert.equal(o.tooNew, true);
+  assert.equal(o.db.entries.length, 1, 'anzeigen kann sie die bekannten Einträge weiter');
+  OLD.stopRunning(o.db, t('2026-12-21T11:20'));
+  assert.throws(() => OLD.save(s, o.db), (e) => e.code === 'too-new');
+  assert.throws(() => OLD.save(s, o.db, { allowShrink: true }), (e) => e.code === 'too-new');
+  assert.equal(s.getItem(L.KEY), v3, 'der Speicher bleibt, wie 1.2 ihn geschrieben hat');
+  // 1.1 liest eine Sicherung der 1.2: Bekanntes kommt an, Pre-Milch ignoriert sie
+  const b = OLD.parseBackup(L.makeBackup(L.load(s).db, t('2026-12-21T12:00')));
+  assert.equal(b.error, undefined);
+  assert.deepEqual([b.entries.length, b.diapers.length], [1, 1]);
+});
+test('Sicherung mit Pre-Milch und ältere Sicherungen ohne', () => {
+  const db = sample(2);
+  L.addDiaper(db, { time: t('2026-12-19T10:00'), kind: 'N' });
+  L.addBottle(db, { time: t('2026-12-19T10:30'), ml: 60 });
+  L.addBottle(db, { time: t('2026-12-19T13:30'), ml: 90 });
+  const text = L.makeBackup(db, t('2026-12-19T15:00'));
+  const j = JSON.parse(text);
+  assert.deepEqual([j.app, j.v, j.anzahl, j.windeln, j.pre], ['stillen', 3, 2, 1, 2]);
+  const p = L.parseBackup(text);
+  assert.deepEqual([p.entries.length, p.diapers.length, p.bottles.length], [2, 1, 2]);
+  const other = L.emptyDb();
+  assert.equal(L.mergeBottles(other, p.bottles), 2);
+  assert.equal(L.mergeBottles(other, p.bottles), 0, 'zweimal einlesen bringt nichts doppelt');
+  assert.equal(L.mergeBottles(other, p.bottles.map((b) => ({ ...b, id: b.id + 'x' }))), 0, 'gleiche Zeit und Menge');
+  assert.equal(L.mergeBottles(other, [{ id: 'neu', time: p.bottles[0].time, ml: 30 }]), 1, 'gleiche Zeit, andere Menge');
+  assert.equal(L.mergeBottles(other, undefined), 0);
+  assert.deepEqual(other.bottles.map((b) => b.ml).sort((x, y) => x - y), [30, 60, 90]);
+  for (let k = 1; k < other.bottles.length; k++) assert.ok(other.bottles[k - 1].time >= other.bottles[k].time, 'sortiert');
+  // zwei gleiche (gleiche Minute, gleiche Menge) bleiben zwei
+  const twin = L.emptyDb();
+  L.addBottle(twin, { time: t('2026-12-19T13:05'), ml: 60 });
+  L.addBottle(twin, { time: t('2026-12-19T13:05'), ml: 60 });
+  const tp = L.parseBackup(L.makeBackup(twin, t('2026-12-19T15:00')));
+  const empty = L.emptyDb();
+  assert.equal(L.mergeBottles(empty, tp.bottles), 2);
+  assert.equal(L.mergeBottles(empty, tp.bottles), 0);
+  // ältere Sicherungen (Stand 1 und 2) haben kein Feld für Pre-Milch
+  for (const v of [1, 2]) {
+    const alt = L.parseBackup(JSON.stringify({ app: 'stillen', v, entries: db.entries, diapers: v === 2 ? db.diapers : undefined, settings: { target: 120 } }));
+    assert.deepEqual(alt.bottles, []);
+    assert.equal(alt.entries.length, 2);
+  }
+  // Müll in der Liste wird übersprungen
+  const junk = L.parseBackup(JSON.stringify({ v: 3, entries: [], bottles: [{ id: 'x', time: t('2026-12-19T10:00'), ml: 60 }, { time: 1, ml: 60 }, { time: t('2026-12-19T10:00'), ml: 0 }, 'quatsch', null] }));
+  assert.equal(junk.bottles.length, 1);
+  assert.ok(L.parseBackup(JSON.stringify({ v: 9, entries: [] })).error, 'unbekannter roher Stand');
+});
+test('Verlauf: Pre-Milch je Tag mit Summe', () => {
+  const now = t('2026-12-21T15:00');
+  const db = L.emptyDb();
+  L.addEntry(db, { start: t('2026-12-21T08:00'), end: t('2026-12-21T08:20'), side: 'L' });
+  L.addBottle(db, { time: t('2026-12-21T08:25'), ml: 60 });
+  L.addBottle(db, { time: t('2026-12-21T12:00'), ml: 90 });
+  L.addBottle(db, { time: t('2026-12-20T23:50'), ml: 45 });
+  L.addBottle(db, { time: t('2026-12-18T07:00'), ml: 30 });
+  L.addDiaper(db, { time: t('2026-12-20T09:00'), kind: 'S' });
+  const g = L.groupDays(db.entries, db.diapers, now, 10, db.bottles);
+  assert.deepEqual(g.groups.map((x) => x.label), ['Heute', 'Gestern', 'Fr, 18. Dez.']);
+  assert.deepEqual(g.groups.map((x) => [x.rows.length, x.diapers.length, x.bottles.length, x.ml]), [[1, 0, 2, 150], [0, 1, 1, 45], [0, 0, 1, 30]]);
+  assert.deepEqual(g.groups[0].bottles.map((b) => b.ml), [90, 60], 'neueste zuerst');
+  // ohne die Liste (alter Aufruf) geht es weiter wie bisher
+  const old = L.groupDays(db.entries, db.diapers, now, 10);
+  assert.deepEqual(old.groups.map((x) => [x.label, x.bottles.length, x.ml]), [['Heute', 0, 0], ['Gestern', 0, 0]]);
+  // „Ältere Tage“ zählt auch Tage, an denen es nur Pre-Milch gab
+  assert.equal(L.groupDays(db.entries, db.diapers, now, 2, db.bottles).more, true);
+  assert.equal(L.groupDays(db.entries, db.diapers, now, 3, db.bottles).more, false);
+  // die große Anzeige oben bleibt beim Stillen
+  assert.equal(L.heroInfo(db, now).last.start, t('2026-12-21T08:00'));
+});
+test('Stand aufräumen: kaputte Pre-Milch-Einträge fallen heraus, der Rest bleibt', () => {
+  const db = L.normalizeDb({ v: 3, entries: [], bottles: [null, 3, {}, { time: t('2026-12-19T10:00') }, { id: 'a', time: t('2026-12-19T10:00'), ml: 60 },
+    { id: 'a', time: t('2026-12-19T11:00'), ml: 70 }, { id: 'b', time: t('2026-12-19T09:00'), ml: '45' }, { id: 'c', time: t('2026-12-19T12:00'), ml: 2000 }] });
+  assert.deepEqual(db.bottles.map((b) => [b.id, b.ml]), [['a', 60], ['b', 45]]);
+  assert.deepEqual(L.normalizeDb({ v: 3, bottles: 'unsinn' }).bottles, []);
+  assert.deepEqual(L.normalizeDb(null).bottles, []);
 });
 
 console.log(`${passed} bestanden, ${failed} fehlgeschlagen`);

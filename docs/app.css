@@ -15,7 +15,7 @@
   --toast-accent: #f3a58f;
   --toast-edge: transparent;
   --chip-edge: rgba(120, 60, 40, 0.16);
-  --fassung: "1.1.0-6508c105";
+  --fassung: "1.2.0-afaf21f3";
   --side-l: max(16px, env(safe-area-inset-left));
   --side-r: max(16px, env(safe-area-inset-right));
   /* Fenster von unten: höchstens 560 px breit und mittig. Der Abstand zur Aussparung (Handy quer)
@@ -225,18 +225,22 @@ svg .fill { fill: currentColor; stroke: none; }
 
 .armed { padding: 0 16px !important; border-radius: 12px; background: var(--danger-bg); color: #fff !important; }
 
-/* ---------- Letzte Windel ---------- */
+/* ---------- Letzte Pre-Milch, letzte Windel ---------- */
 
 .mini {
+  margin-top: 10px;
+  padding: 4px 20px;
+  border-radius: 18px;
+}
+.mini-row {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 2px 12px;
-  margin-top: 10px;
-  padding: 14px 20px;
-  border-radius: 18px;
+  padding: 10px 0;
 }
+.mini-row:not([hidden]) + .mini-row { border-top: 1px solid var(--line); }
 .mini-label { font-size: 15px; font-weight: 500; color: var(--muted); }
 .mini-value { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
@@ -284,7 +288,7 @@ svg .fill { fill: currentColor; stroke: none; }
 .c-gap { color: var(--muted); }
 
 .day-diapers { padding: 12px 16px 14px; }
-.row + .day-diapers { border-top: 1px solid var(--line); }
+.row + .day-diapers, .day-diapers + .day-diapers { border-top: 1px solid var(--line); }
 .dd-summary { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .dd-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .dchip {
@@ -327,7 +331,7 @@ svg .fill { fill: currentColor; stroke: none; }
   background: var(--bg);
   border-top: 1px solid var(--line);
 }
-.bar-inner { display: flex; gap: 10px; max-width: 528px; margin: 0 auto; }
+.bar-inner { display: flex; gap: 8px; max-width: 528px; margin: 0 auto; }
 .main-btn {
   display: flex;
   flex: 1 1 auto;
@@ -336,7 +340,7 @@ svg .fill { fill: currentColor; stroke: none; }
   gap: 10px;
   min-width: 0;
   min-height: 60px;
-  padding: 0 12px;
+  padding: 0 10px;
   border-radius: 18px;
   background: var(--accent);
   color: var(--accent-ink);
@@ -351,9 +355,9 @@ svg .fill { fill: currentColor; stroke: none; }
 #btn-main-label { white-space: nowrap; }
 .side-btn {
   flex: none;
-  min-width: 104px;
+  min-width: 96px;
   min-height: 60px;
-  padding: 0 16px;
+  padding: 0 14px;
   border: 1px solid var(--line);
   border-radius: 18px;
   background: var(--card);
@@ -362,6 +366,7 @@ svg .fill { fill: currentColor; stroke: none; }
   white-space: nowrap;
 }
 .side-btn:active { background: var(--line); }
+.side-btn.slim { min-width: 62px; padding: 0 12px; }
 
 /* ---------- Kurzmeldung ----------
    Oben, unter der Titelzeile. Unten läge „Rückgängig“ genau dort, wo eben noch „Speichern“ oder
@@ -486,6 +491,53 @@ select {
 .kind:active { filter: brightness(0.94); }
 .kind[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 
+/* Menge der Pre-Milch: −10 | Zahl ml | +10. Die Zahl lässt sich auch antippen und eintippen. */
+.amount { display: grid; grid-template-columns: 68px minmax(0, 1fr) 68px; gap: 10px; }
+.step {
+  min-height: 58px;
+  border: 1.5px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+  font-size: 18px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.step:active { filter: brightness(0.94); }
+.amount-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 58px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  cursor: text;
+}
+.amount-box:focus-within { border-color: var(--accent); }
+.amount-inner { display: inline-flex; align-items: baseline; gap: 6px; }
+#bottle-ml {
+  width: 3.3ch;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  text-align: right;
+  -webkit-appearance: none;
+  appearance: none;
+}
+#bottle-ml::placeholder { color: var(--muted); opacity: 0.6; }
+.amount-box .unit { font-size: 17px; font-weight: 600; color: var(--muted); }
+
 .preview { min-height: 1.4em; font-size: 15px; color: var(--muted); }
 #diaper-note { min-height: 2.8em; }
 #dlg-diaper[data-mode="entry"] #diaper-note { min-height: 1.4em; }
@@ -564,9 +616,27 @@ select {
   .hero-big { font-size: 34px; }
   .mini { padding-left: 16px; padding-right: 16px; }
   .day-diapers { padding-left: 12px; padding-right: 12px; }
-  .main-btn { gap: 8px; font-size: 17px; }
-  .side-btn { min-width: 92px; padding: 0 12px; }
   .kind { font-size: 17px; }
+  .amount { grid-template-columns: 60px minmax(0, 1fr) 60px; gap: 8px; }
+  .step { font-size: 17px; }
+}
+
+/* Drei Knöpfe unten: Auf schmalen Handys rücken sie zusammen, auf sehr schmalen heißt der große nur „Stillen“. */
+@media (max-width: 389px) {
+  .main-btn { gap: 8px; padding: 0 8px; font-size: 17px; }
+  .side-btn { min-width: 86px; padding: 0 10px; font-size: 16px; }
+  .side-btn.slim { min-width: 56px; padding: 0 10px; }
+}
+@media (max-width: 359px) {
+  #btn-main-extra {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
 }
 
 /* Handy quer: wenig Höhe. Felder nebeneinander, damit „Speichern“ ohne Rollen zu sehen ist. */
@@ -576,15 +646,18 @@ select {
     padding-top: 12px;
     padding-bottom: calc(env(safe-area-inset-bottom) + 12px);
   }
-  #edit-form, #diaper-form {
+  #edit-form, #diaper-form, #bottle-form {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 10px 16px;
     align-items: end;
   }
   #edit-form > .sheet-head, #edit-form > .hint, #edit-form > .primary, #edit-form > .link,
-  #diaper-form > .sheet-head, #diaper-form > .primary, #diaper-form > .link { grid-column: 1 / -1; }
-  #edit-form > .link, #diaper-form > .link { justify-self: center; }
+  #diaper-form > .sheet-head, #diaper-form > .primary, #diaper-form > .link,
+  #bottle-form > .sheet-head, #bottle-form > .preview, #bottle-form > .primary, #bottle-form > .link { grid-column: 1 / -1; }
+  #edit-form > .link, #diaper-form > .link, #bottle-form > .link { justify-self: center; }
+  .step, .amount-box { min-height: 44px; }
+  #bottle-ml { font-size: 22px; }
   input[type="date"], input[type="time"], select { min-height: 44px; padding-top: 8px; padding-bottom: 8px; }
   .kind { min-height: 44px; }
   .primary { min-height: 46px; }
