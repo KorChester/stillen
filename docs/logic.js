@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.2.0-afaf21f3';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.0-46ef3264';   // setzt werkzeuge/version.mjs
 
   // Stand 2: zusätzlich Windeln („diapers“). Stand 3: zusätzlich Pre-Milch („bottles“, mit Milliliter).
   // Eine ältere App-Fassung schreibt in einen neueren Stand nicht mehr (Schutz „too-new“),
@@ -238,7 +238,10 @@
 
   function stopRunning(db, now) {
     if (!db.running) return null;
-    var e = { id: makeId(), start: db.running.start, end: Math.max(now, db.running.start), side: db.running.side };
+    // Kennung aus dem Beginn: Tippen zwei Handys bei derselben Uhr auf „Fertig“, wird daraus trotzdem nur ein Eintrag.
+    var id = 'uhr-' + db.running.start.toString(36);
+    if (indexOfId(db.entries, id) >= 0) id = makeId();
+    var e = { id: id, start: db.running.start, end: Math.max(now, db.running.start), side: db.running.side };
     db.entries.push(e);
     sortEntries(db.entries);
     db.running = null;
@@ -802,6 +805,78 @@
     return { groups: order.slice(0, maxDays), more: order.length > maxDays };
   }
 
+  /* ---------- Auswertung ---------- */
+
+  // Minuten seit Mitternacht, so wie die Uhr sie zeigt
+  function minuteOfDay(ts) { var d = new Date(ts); return d.getHours() * 60 + d.getMinutes(); }
+
+  // Ein Datensatz je Kalendertag, heute zuerst, höchstens „count“ Tage und nie weiter zurück als der erste Eintrag.
+  //  feeds, minutes   wie oft und wie lange gestillt (zählt zum Tag des Beginns), gap = mittlerer Abstand in Minuten
+  //  bottles, ml      Pre-Milch
+  //  diapers, wet, stool
+  //  bars             Stillzeiten als Abschnitte des Tages { from, to } in Minuten (über Mitternacht geteilt)
+  //  events           alles der Reihe nach, das Neueste zuerst: { id, art, at, end, x }
+  //  full             ganzer Tag (nicht heute und nicht der Tag, an dem das Tagebuch beginnt)
+  function dayStats(db, now, count) {
+    var n = db.entries.length, w = db.diapers.length, p = db.bottles.length;
+    var first = Math.min(n ? db.entries[n - 1].start : now, w ? db.diapers[w - 1].time : now, p ? db.bottles[p - 1].time : now, now);
+    var span = daysBetween(first, now) + 1;
+    var days = [], map = Object.create(null), t = dayOf(now), i;
+    for (i = 0; i < Math.min(count, span); i++) {
+      var ts = new Date(t.y, t.mo, t.d - i).getTime();
+      var day = {
+        key: dateValue(ts), start: ts, label: dayLabel(ts, now), feeds: 0, minutes: 0, gap: null, bottles: 0, ml: 0,
+        diapers: 0, wet: 0, stool: 0, bars: [], events: [], full: i > 0 && i < span - 1
+      };
+      days.push(day);
+      map[day.key] = day;
+    }
+    var gaps = Object.create(null);
+    db.entries.forEach(function (e, k) {
+      var d = map[dateValue(e.start)], from = minuteOfDay(e.start), to = minuteOfDay(e.end);
+      var over = dateValue(e.end) !== dateValue(e.start);
+      if (d) {
+        d.feeds++;
+        d.minutes += minutesBetween(e.start, e.end);
+        d.events.push({ id: e.id, art: 'S', at: e.start, end: e.end, x: e });
+        d.bars.push({ from: from, to: over ? 1440 : Math.max(from, to) });
+        var older = db.entries[k + 1];
+        var gap = older ? minutesBetween(older.start, e.start) : null;
+        if (gap !== null && gap <= 24 * 60) (gaps[d.key] = gaps[d.key] || []).push(gap);
+      }
+      if (over && map[dateValue(e.end)] && to > 0) map[dateValue(e.end)].bars.push({ from: 0, to: to });
+    });
+    db.bottles.forEach(function (b) {
+      var d = map[dateValue(b.time)];
+      if (!d) return;
+      d.bottles++;
+      d.ml += b.ml;
+      d.events.push({ id: b.id, art: 'P', at: b.time, end: null, x: b });
+    });
+    db.diapers.forEach(function (x) {
+      var d = map[dateValue(x.time)];
+      if (!d) return;
+      d.diapers++;
+      if (x.kind.indexOf('N') >= 0) d.wet++;
+      if (x.kind.indexOf('S') >= 0) d.stool++;
+      d.events.push({ id: x.id, art: 'W', at: x.time, end: null, x: x });
+    });
+    days.forEach(function (d) {
+      var g = gaps[d.key];
+      if (g) d.gap = Math.round(g.reduce(function (a, b) { return a + b; }, 0) / g.length);
+      d.events.sort(function (a, b) { return b.at - a.at || (a.id < b.id ? -1 : 1); });
+    });
+    return days;
+  }
+
+  // Durchschnitt über die ganzen Tage; null, wenn es noch keinen gibt
+  function dayMean(days) {
+    var full = days.filter(function (d) { return d.full; });
+    if (!full.length) return null;
+    function mean(key) { return Math.round(full.reduce(function (a, d) { return a + d[key]; }, 0) / full.length); }
+    return { days: full.length, feeds: mean('feeds'), ml: mean('ml'), wet: mean('wet'), stool: mean('stool') };
+  }
+
   var api = {
     BUILD: BUILD, SCHEMA: SCHEMA, KEY: KEY, KEY_PREV: KEY_PREV, KEY_RESCUE: KEY_RESCUE,
     MIN: MIN, HOUR: HOUR, LONG: LONG, MAX_MANUAL: MAX_MANUAL, TARGETS: TARGETS, ML_MAX: ML_MAX,
@@ -818,7 +893,8 @@
     durText: durText, durShort: durShort, gapText: gapText, sinceText: sinceText, lastText: lastText,
     timerText: timerText, longDate: longDate, dayLabel: dayLabel, sideText: sideText, kindText: kindText,
     diaperSummary: diaperSummary, mlText: mlText, bottleSummary: bottleSummary, backupText: backupText,
-    buildTimes: buildTimes, buildMoment: buildMoment, whenText: whenText, heroInfo: heroInfo, groupDays: groupDays
+    buildTimes: buildTimes, buildMoment: buildMoment, whenText: whenText, heroInfo: heroInfo, groupDays: groupDays,
+    minuteOfDay: minuteOfDay, dayStats: dayStats, dayMean: dayMean
   };
 
   root.StillenLogic = api;

@@ -2,9 +2,9 @@
 (function () {
   'use strict';
 
-  var L = window.StillenLogic;
-  var VERSION = '1.2.0';
-  var BUILD = '1.2.0-afaf21f3';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR;
+  var VERSION = '1.3.0';
+  var BUILD = '1.3.0-46ef3264';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -18,7 +18,7 @@
   function sameBuild() {
     var css = '';
     try { css = getComputedStyle(document.documentElement).getPropertyValue('--fassung').replace(/["'\s]/g, ''); } catch (e) { css = ''; }
-    return !!L && !!BUILD && L.BUILD === BUILD && css === BUILD &&
+    return !!L && !!G && !!Q && !!BUILD && L.BUILD === BUILD && G.BUILD === BUILD && Q.BUILD === BUILD && css === BUILD &&
       document.documentElement.getAttribute('data-fassung') === BUILD;
   }
 
@@ -48,6 +48,14 @@
     return;
   }
   try { window.sessionStorage.removeItem(RELOAD_KEY); } catch (e) { /* egal */ }
+
+  // Einladung (mitmachen.html#CODE): Am iPhone läuft die App gleich auf dieser Seite, damit das Symbol den Code behält.
+  // Überall sonst geht es zur normalen Adresse weiter.
+  var onInvitePage = /\/mitmachen\.html$/.test(location.pathname);
+  if (onInvitePage && !isIOS()) {
+    location.replace('./' + (location.hash.length > 1 ? '#mitmachen=' + location.hash.slice(1) : ''));
+    return;
+  }
 
   var store = null;
   var db = L.emptyDb();
@@ -144,6 +152,7 @@
       showError('Speichern ist auf diesem Gerät gerade nicht möglich.');
       return undefined;
     }
+    var before = fam ? L.load(store).db : null;
     var next = L.load(store).db;
     var result = fn(next);
     if (!result) {
@@ -160,6 +169,7 @@
       return undefined;
     }
     db = next;
+    if (before) remember(before, next);
     clearError();
     renderAll();
     askPersist();
@@ -203,6 +213,7 @@
     renderHero(now);
     renderLastCard(now);
     renderList(now);
+    renderFamily();
   }
 
   function renderHero(now) {
@@ -350,7 +361,7 @@
     list.textContent = '';
     list.appendChild(frag);
     show($('btn-more'), res.more);
-    show($('backup-line'), hasData());
+    show($('backup-line'), hasData() && !fam);
     setText($('backup-when'), 'Zuletzt gesichert: ' + L.backupText(db.lastBackup, now) + ' ·');
   }
 
@@ -581,6 +592,7 @@
     $('edit-times').classList.toggle('single', mode === 'running');
     renderEditSide();
     show($('edit-delete'), mode === 'entry');
+    showAuthor($('edit-by'), mode === 'entry' ? id : null);
     disarm($('edit-delete'), 'Eintrag löschen');
     var hint = '';
     if (reason === 'long') {
@@ -749,6 +761,7 @@
     setField($('diaper-time'), L.clock(time));
     show($('diaper-save'), mode === 'entry');
     show($('diaper-delete'), mode === 'entry');
+    showAuthor($('diaper-by'), mode === 'entry' ? id : null);
     disarm($('diaper-delete'), 'Eintrag löschen');
     renderDiaperKinds();
     setNote('diaper-note', mode === 'new' ? DIAPER_HINT : '', false);
@@ -912,6 +925,7 @@
     setField($('bottle-time'), L.clock(time));
     setMl(ml);
     show($('bottle-delete'), mode === 'entry');
+    showAuthor($('bottle-by'), mode === 'entry' ? id : null);
     disarm($('bottle-delete'), 'Eintrag löschen');
     setNote('bottle-note', '', false);
     openDialog($('dlg-bottle'));
@@ -1058,6 +1072,237 @@
     });
   }
 
+  /* ---------- Gemeinsames Tagebuch ----------
+     Gespeichert wird immer zuerst auf dem Handy. Danach gleicht abgleich.js im Hintergrund mit den anderen ab. */
+
+  var fam = null;            // { code, name } – oder null, wenn dieses Handy für sich allein ist
+  var joinCode = '';         // Code aus dem Einladungs-Link
+  var syncTimer = 0, syncing = false, syncAgain = false, syncError = '', syncFailAt = 0;
+  var SYNC_EVERY = 15000;
+
+  function loadFamily() {
+    var st = store ? G.load(store) : null;
+    fam = st ? { code: st.code, name: st.name } : null;
+  }
+
+  // Merkt sich, was hier geändert oder gelöscht wurde, und gleicht gleich danach ab
+  function remember(before, after) {
+    try {
+      var st = G.load(store);
+      if (!st) { fam = null; return; }
+      G.note(st, before, after, Date.now());
+      G.store(store, st);
+    } catch (e) { /* der Eintrag selbst ist gespeichert; der Abgleich findet ihn am Inhalt */ }
+    syncSoon(200);
+  }
+
+  function syncSoon(ms) {
+    if (!fam) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(syncNow, ms);
+  }
+
+  function syncNow() {
+    if (!fam || !store) return Promise.resolve(null);
+    if (syncing) { syncAgain = true; return Promise.resolve(null); }
+    syncing = true;
+    var env = { storage: store, fetch: window.fetch.bind(window), now: function () { return Date.now(); } };
+    function run() { return G.sync(env); }
+    // Ist die App zweimal offen, gleicht immer nur ein Fenster ab
+    var work = navigator.locks && navigator.locks.request
+      ? navigator.locks.request('stillen-abgleich', { ifAvailable: true }, function (lock) { return lock ? run() : null; })
+      : run();
+    return Promise.resolve(work).catch(function () { return { ok: false, changed: false, error: 'server' }; }).then(function (r) {
+      syncing = false;
+      if (r) {
+        if (r.ok) { syncError = ''; syncFailAt = 0; } else if (r.error !== 'aus') { syncError = r.error; if (!syncFailAt) syncFailAt = ticks(); }
+        if (r.changed) refresh(); else renderFamily();
+      }
+      if (syncAgain) { syncAgain = false; syncSoon(200); }
+      return r;
+    });
+  }
+
+  // Von wem ist der Eintrag? Nur, wenn ihn jemand anders eingetragen hat.
+  function showAuthor(node, id) {
+    var who = '';
+    if (fam && id) {
+      var st = G.load(store);
+      if (st && st.stand[id] && st.stand[id][2] && st.stand[id][2] !== fam.name) who = st.stand[id][2];
+    }
+    setText(node, who ? 'Eingetragen von ' + who : '');
+    show(node, !!who);
+  }
+
+  function familyText() {
+    if (syncError === 'code') return 'Der Familien-Code gilt nicht mehr. Bitte in den Einstellungen neu verbinden.';
+    if (syncError === 'speicher') return 'Der Speicher ist voll. Neues von den anderen kann gerade nicht geladen werden.';
+    if (syncError && syncFailAt && ticks() - syncFailAt > 20000) return 'Gerade ohne Verbindung. Einträge werden von selbst nachgeholt.';
+    return 'Gemeinsames Tagebuch · ' + fam.name;
+  }
+
+  function renderFamily() {
+    show($('family-line'), !!fam);
+    if (fam) setText($('family-line'), familyText());
+    show($('family-off'), !fam);
+    show($('family-on'), !!fam);
+    if (!fam || !$('dlg-settings').open) return;
+    var st = G.load(store);
+    setText($('family-status'), 'Verbunden als ' + fam.name + '. ' + (syncError ? familyText()
+      : st && st.letzter ? 'Abgeglichen ' + (L.minutesBetween(st.letzter, Date.now()) < 1 ? 'gerade eben' : 'um ' + L.clock(st.letzter) + ' Uhr') + '.' : ''));
+  }
+
+  function setJoinName(name) {
+    $('join-name').value = name;
+    pressNames();
+  }
+  function pressNames() {
+    var v = $('join-name').value.trim();
+    document.querySelectorAll('#join-form [data-name]').forEach(function (b) { setPressed(b, b.getAttribute('data-name') === v); });
+  }
+
+  var joining = false, keepHere = true;
+
+  function openJoin(code) {
+    hideToast();
+    var n = db.entries.length + db.diapers.length + db.bottles.length;
+    joining = false;
+    keepHere = true;
+    $('join-code').value = code ? G.showCode(code) : '';
+    setJoinName(fam ? fam.name : '');
+    show($('join-keep'), n > 0 && !fam);
+    setText($('join-keep-label'), 'Auf diesem Handy ' + (n === 1 ? 'steht schon 1 Eintrag' : 'stehen schon ' + n + ' Einträge') + '. Ins gemeinsame Tagebuch mitnehmen?');
+    setPressed($('keep-yes'), true);
+    setPressed($('keep-no'), false);
+    setNote('join-note', '', false);
+    setText($('join-save'), 'Verbinden');
+    openDialog($('dlg-join'));
+  }
+
+  function onJoin(ev) {
+    ev.preventDefault();
+    if (joining || !store) return;
+    // auch ein ganzer eingefügter Link ist in Ordnung
+    var code = G.normCode($('join-code').value.replace(/^.*[#=]/, ''));
+    var name = $('join-name').value.trim().slice(0, 24);
+    if (!code) { setNote('join-note', 'Der Familien-Code hat 12 Zeichen, zum Beispiel ABCD-1234-EFGH.', true); return; }
+    if (!name) { setNote('join-note', 'Bitte noch auswählen, wer hier einträgt.', true); return; }
+    joining = true;
+    setText($('join-save'), 'Verbinde …');
+    setNote('join-note', '', false);
+    var env = { storage: store, fetch: window.fetch.bind(window), now: function () { return Date.now(); } };
+    G.check(env, code).then(function (r) {
+      joining = false;
+      setText($('join-save'), 'Verbinden');
+      if (!$('dlg-join').open) return;
+      if (!r.ok) {
+        setNote('join-note', r.error === 'code' ? 'Dieser Code stimmt nicht. Bitte noch einmal vergleichen.' : 'Keine Verbindung. Bitte gleich noch einmal versuchen.', true);
+        return;
+      }
+      if (!r.write) { setNote('join-note', 'Das ist der Code nur zum Ansehen. Zum Eintragen braucht es den Familien-Code.', true); return; }
+      try {
+        if (!keepHere && hasData()) {
+          // Nicht mitnehmen heißt nicht wegwerfen: Der bisherige Stand bleibt als Kopie auf dem Handy
+          store.setItem(L.KEY + '.allein.' + Date.now(), store.getItem(L.KEY));
+          var empty = L.emptyDb();
+          empty.settings = db.settings;
+          L.save(store, empty, { allowShrink: true });
+        }
+        G.store(store, G.blank(code, name));
+        if (joinCode) store.setItem(INVITE_KEY, joinCode);
+      } catch (e) {
+        setNote('join-note', 'Der Speicher ist voll. Bitte auf dem Handy etwas Platz schaffen.', true);
+        return;
+      }
+      joinCode = '';
+      if (location.hash) { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* egal */ } }
+      loadFamily();
+      syncError = '';
+      syncFailAt = 0;
+      closeDialog($('dlg-join'));
+      refresh();
+      syncNow().then(function (x) { toast(x && !x.ok ? 'Verbunden – die Einträge kommen gleich.' : 'Verbunden als ' + name); });
+    });
+  }
+
+  function onLeave() {
+    twoTap($('btn-leave'), 'Verbindung trennen', 'Wirklich trennen?', function () {
+      try { G.forget(store); } catch (e) { return; }
+      loadFamily();
+      closeDialog($('dlg-settings'));
+      refresh();
+      toast('Getrennt. Die Einträge bleiben auf diesem Handy.');
+    });
+  }
+
+  var shareUrl = '';
+
+  function openShare(view) {
+    if (!fam) return;
+    var code = fam.code;
+    (view ? G.readCode(code) : Promise.resolve(code)).then(function (c) {
+      var base = location.origin + location.pathname.replace(/[^/]*$/, '');
+      shareUrl = base + (view ? 'auswertung.html#' : 'mitmachen.html#') + G.showCode(c);
+      setText($('share-title'), view ? 'Auswertung ansehen' : 'Jemanden dazuholen');
+      setText($('share-text'), view
+        ? 'Mit der Handy-Kamera scannen. Zeigt nur die Auswertung – ändern kann man damit nichts.'
+        : 'Mit der Handy-Kamera scannen. Wer diesen Code hat, kann alles sehen und mit eintragen.');
+      $('share-qr').textContent = '';
+      $('share-qr').appendChild(Q.svg(shareUrl, view ? 'QR-Code zur Auswertung' : 'QR-Code zum Mitmachen'));
+      setText($('share-code'), G.showCode(c));
+      setNote('share-status', '', false);
+      closeDialog($('dlg-settings'));
+      openDialog($('dlg-share'));
+    }).catch(function () { setNote('import-status', 'Der QR-Code konnte nicht erstellt werden.', true); });
+  }
+
+  function onShareSend() {
+    if (navigator.share) {
+      navigator.share({ title: $('share-title').textContent, url: shareUrl }).catch(function () { /* abgebrochen */ });
+      return;
+    }
+    (navigator.clipboard ? navigator.clipboard.writeText(shareUrl) : Promise.reject()).then(function () {
+      setNote('share-status', 'Link kopiert.', false);
+    }, function () { setNote('share-status', shareUrl, false); });
+  }
+
+  // Aufruf über eine Einladung: …/mitmachen.html#CODE (iPhone) oder …/#mitmachen=CODE (überall sonst).
+  // Ein Symbol auf dem Home-Bildschirm bringt den Code bei jedem Start wieder mit – gefragt wird nur, bis es erledigt ist.
+  var INVITE_KEY = 'stillen.einladung.v1';
+
+  function checkInvite() {
+    var m = (onInvitePage ? /^#(.+)$/ : /^#mitmachen=(.+)$/).exec(location.hash || '');
+    joinCode = m ? G.normCode(m[1]) : '';
+    if (!joinCode || !store) return;
+    var done = '';
+    try { done = store.getItem(INVITE_KEY) || ''; } catch (e) { done = ''; }
+    if (done === joinCode || (fam && fam.code === joinCode)) return;
+    if (isIOS() && !isStandalone()) {
+      setText($('install-title'), 'Du bist eingeladen, mit einzutragen');
+      setText($('install-why'), 'Leg die App zuerst auf deinen Home-Bildschirm:');
+      setText($('install-last'), 'Öffne das neue Symbol und wähle, wer du bist. Fertig.');
+      setText($('install-continue'), 'Lieber im Browser öffnen');
+      show($('install-note'), false);
+      show($('install'), true);
+      return;   // nach „Lieber im Browser öffnen“ geht es weiter
+    }
+    openJoin(joinCode);
+  }
+
+  /* ---------- Auswertung (auswertung.html in einem Fenster über der App) ---------- */
+
+  function openStats(ev) {
+    ev.preventDefault();
+    hideToast();
+    var frame = document.createElement('iframe');
+    frame.title = 'Auswertung';
+    frame.src = 'auswertung.html';
+    $('dlg-stats').textContent = '';
+    $('dlg-stats').appendChild(frame);
+    openDialog($('dlg-stats'));
+  }
+
+
   /* ---------- Einstellungen und Sicherung ---------- */
 
   function openSettings() {
@@ -1065,7 +1310,10 @@
     $('set-target').value = String(db.settings.target);
     setNote('import-status', '', false);
     renderSettingsInfo();
+    disarm($('btn-leave'), 'Verbindung trennen');
     openDialog($('dlg-settings'));
+    renderFamily();
+    syncSoon(0);
   }
 
   function countText() {
@@ -1265,6 +1513,7 @@
     if (document.hidden) return;
     refresh();
     checkUpdate();
+    syncSoon(0);
   }
 
   /* ---------- Start ---------- */
@@ -1355,6 +1604,38 @@
       afterDialogClosed();
     });
 
+    $('btn-stats').addEventListener('click', openStats);
+    $('dlg-stats').addEventListener('close', function () {
+      $('dlg-stats').textContent = '';
+      afterDialogClosed();
+      refresh();
+    });
+    $('btn-join').addEventListener('click', function () { closeDialog($('dlg-settings')); openJoin(joinCode); });
+    $('btn-invite').addEventListener('click', function () { openShare(false); });
+    $('btn-share').addEventListener('click', function () { openShare(true); });
+    $('btn-leave').addEventListener('click', onLeave);
+    $('join-form').addEventListener('submit', onJoin);
+    $('join-cancel').addEventListener('click', function () { closeDialog($('dlg-join')); });
+    $('join-name').addEventListener('input', pressNames);
+    document.querySelectorAll('#join-form [data-name]').forEach(function (b) {
+      b.addEventListener('click', function () { setJoinName(b.getAttribute('data-name')); setNote('join-note', '', false); });
+    });
+    ['keep-yes', 'keep-no'].forEach(function (id) {
+      $(id).addEventListener('click', function () {
+        keepHere = id === 'keep-yes';
+        setPressed($('keep-yes'), keepHere);
+        setPressed($('keep-no'), !keepHere);
+      });
+    });
+    $('dlg-join').addEventListener('click', closeOnBackdrop);
+    $('dlg-join').addEventListener('close', afterDialogClosed);
+    $('share-close').addEventListener('click', function () { closeDialog($('dlg-share')); });
+    $('share-send').addEventListener('click', onShareSend);
+    $('dlg-share').addEventListener('click', closeOnBackdrop);
+    $('dlg-share').addEventListener('close', afterDialogClosed);
+    window.addEventListener('online', function () { syncSoon(0); });
+    setInterval(function () { if (!document.hidden) syncSoon(0); }, SYNC_EVERY);
+
     $('set-close').addEventListener('click', function () { closeDialog($('dlg-settings')); });
     $('set-target').addEventListener('change', onTargetChange);
     $('btn-export').addEventListener('click', onExport);
@@ -1369,6 +1650,7 @@
       try { window.sessionStorage.setItem('stillen.browser', '1'); } catch (e) { /* egal */ }
       show($('install'), false);
       show($('install-banner'), true);
+      if (joinCode && !fam) openJoin(joinCode);
     });
     $('install-banner').addEventListener('click', function () { show($('install'), true); });
 
@@ -1376,7 +1658,8 @@
     window.addEventListener('pageshow', onShow);
     window.addEventListener('focus', onFocus);
     window.addEventListener('storage', function (ev) {
-      if (!ev.key || ev.key === L.KEY) refresh();
+      if (!ev.key || ev.key === G.KEY) loadFamily();
+      if (!ev.key || ev.key === L.KEY || ev.key === G.KEY) refresh();
     });
     window.addEventListener('error', function (ev) {
       var src = ev && ev.filename ? String(ev.filename) : '';
@@ -1408,11 +1691,14 @@
       }
       if (isStandalone() || hasData()) askPersist();
     }
+    loadFamily();
     bind();
     renderAll();
     setInterval(tick, 1000);
     registerWorker();
     setupInstall();
+    checkInvite();
+    syncSoon(0);
   }
 
   init();

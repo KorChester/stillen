@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="de" data-fassung="1.2.0-afaf21f3">
+<html lang="de" data-fassung="1.3.0-46ef3264">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Stillen</title>
 <meta name="robots" content="noindex, nofollow">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://stillen.physiques-unlimited.de; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f6f1ed" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#131011" media="(prefers-color-scheme: dark)">
@@ -19,6 +19,8 @@
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="stylesheet" href="app.css">
 <script src="logic.js" defer></script>
+<script src="abgleich.js" defer></script>
+<script src="qr.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -26,6 +28,9 @@
 <div class="app">
   <header class="top">
     <h1>Stillen</h1>
+    <a class="icon-btn" id="btn-stats" href="auswertung.html" aria-label="Auswertung">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M5 20v-7M12 20V5M19 20v-10"/></svg>
+    </a>
     <button type="button" class="icon-btn" id="btn-settings" aria-label="Einstellungen">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
     </button>
@@ -78,6 +83,7 @@
     </div>
     <div id="list"></div>
     <button type="button" class="secondary more" id="btn-more" hidden>Ältere Tage anzeigen</button>
+    <p class="backup-line" id="family-line" hidden></p>
     <p class="backup-line" id="backup-line" hidden>
       <span id="backup-when"></span>
       <button type="button" class="link" id="btn-backup-open">Sichern</button>
@@ -105,20 +111,22 @@
 <div class="install" id="install" hidden>
   <div class="install-inner">
     <img src="icon-180.png" alt="" class="install-icon" width="76" height="76">
-    <h2>Stillen auf den Home-Bildschirm</h2>
-    <p>So bleiben die Einträge dauerhaft gespeichert, und die App ist mit einem Tipp da.</p>
+    <h2 id="install-title">Stillen auf den Home-Bildschirm</h2>
+    <p id="install-why">So bleiben die Einträge dauerhaft gespeichert, und die App ist mit einem Tipp da.</p>
     <ol class="steps">
       <li>Tippe in Safari auf
         <span class="share"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3.5v11M8 7.5l4-4 4 4"/><path d="M8 10.5H6.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1H16"/></svg>Teilen</span>.
         Auf neueren iPhones steckt „Teilen“ im Menü unten links (☰ oder ···).</li>
       <li>Wähle <b>„Zum Home-Bildschirm“</b>. Steht es nicht da, zuerst auf <b>„Mehr anzeigen“</b> tippen.</li>
       <li><b>„Als Web-App öffnen“</b> eingeschaltet lassen und <b>„Hinzufügen“</b> tippen.</li>
-      <li>Öffne die App ab jetzt immer über das neue Symbol.</li>
+      <li id="install-last">Öffne die App ab jetzt immer über das neue Symbol.</li>
     </ol>
     <button type="button" class="secondary" id="install-continue">Erst mal im Browser ausprobieren</button>
-    <p class="install-note">Was du im Browser einträgst, kommt nicht mit in die App.</p>
+    <p class="install-note" id="install-note">Was du im Browser einträgst, kommt nicht mit in die App.</p>
   </div>
 </div>
+
+<dialog class="stats-view" id="dlg-stats" aria-label="Auswertung"></dialog>
 
 <dialog class="sheet" id="dlg-edit" aria-labelledby="edit-title">
   <form class="sheet-inner" id="edit-form" novalidate>
@@ -127,6 +135,7 @@
       <button type="button" class="link" id="edit-cancel">Abbrechen</button>
     </div>
     <p class="hint" id="edit-hint" hidden></p>
+    <p class="by" id="edit-by" hidden></p>
     <div class="field">
       <label for="edit-date">Datum</label>
       <input type="date" id="edit-date">
@@ -160,6 +169,7 @@
       <h2 id="diaper-title" tabindex="-1" autofocus>Wickeln</h2>
       <button type="button" class="link" id="diaper-cancel">Abbrechen</button>
     </div>
+    <p class="by" id="diaper-by" hidden></p>
     <div class="field-row">
       <div class="field">
         <label for="diaper-date">Datum</label>
@@ -190,6 +200,7 @@
       <h2 id="bottle-title" tabindex="-1" autofocus>Pre-Milch</h2>
       <button type="button" class="link" id="bottle-cancel">Abbrechen</button>
     </div>
+    <p class="by" id="bottle-by" hidden></p>
     <div class="field-row">
       <div class="field">
         <label for="bottle-date">Datum</label>
@@ -219,6 +230,53 @@
   </form>
 </dialog>
 
+<dialog class="sheet" id="dlg-join" aria-labelledby="join-title">
+  <form class="sheet-inner" id="join-form" novalidate>
+    <div class="sheet-head">
+      <h2 id="join-title" tabindex="-1" autofocus>Gemeinsames Tagebuch</h2>
+      <button type="button" class="link" id="join-cancel">Abbrechen</button>
+    </div>
+    <div class="field">
+      <label for="join-code">Familien-Code</label>
+      <input type="text" id="join-code" class="code-input" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="80">
+    </div>
+    <div class="field">
+      <span class="label" id="join-who">Wer trägt auf diesem Handy ein?</span>
+      <div class="chips names" role="group" aria-labelledby="join-who">
+        <button type="button" class="chip" data-name="Mama" aria-pressed="false">Mama</button>
+        <button type="button" class="chip" data-name="Papa" aria-pressed="false">Papa</button>
+        <button type="button" class="chip" data-name="Oma" aria-pressed="false">Oma</button>
+        <button type="button" class="chip" data-name="Opa" aria-pressed="false">Opa</button>
+      </div>
+      <label class="visually-hidden" for="join-name">Anderer Name</label>
+      <input type="text" id="join-name" autocomplete="off" placeholder="oder ein anderer Name" maxlength="24">
+    </div>
+    <div class="field" id="join-keep" hidden>
+      <span class="label" id="join-keep-label"></span>
+      <div class="chips" role="group" aria-labelledby="join-keep-label">
+        <button type="button" class="chip" id="keep-yes" aria-pressed="true">Mitnehmen</button>
+        <button type="button" class="chip" id="keep-no" aria-pressed="false">Nicht mitnehmen</button>
+      </div>
+    </div>
+    <p class="preview" id="join-note" aria-live="polite"></p>
+    <button type="submit" class="primary" id="join-save">Verbinden</button>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="dlg-share" aria-labelledby="share-title">
+  <div class="sheet-inner">
+    <div class="sheet-head">
+      <h2 id="share-title" tabindex="-1" autofocus>QR-Code</h2>
+      <button type="button" class="link" id="share-close">Fertig</button>
+    </div>
+    <p class="set-note" id="share-text"></p>
+    <div class="qr" id="share-qr"></div>
+    <p class="qr-code" id="share-code"></p>
+    <button type="button" class="secondary" id="share-send">Link verschicken</button>
+    <p class="set-status" id="share-status" aria-live="polite"></p>
+  </div>
+</dialog>
+
 <dialog class="sheet" id="dlg-settings" aria-labelledby="set-title">
   <div class="sheet-inner">
     <div class="sheet-head">
@@ -238,6 +296,20 @@
         <option value="240">4 Std nach Beginn</option>
       </select>
       <p class="set-note">Zeigt oben, wann das nächste Stillen etwa dran ist – gerechnet ab dem Beginn des letzten Stillens.</p>
+    </section>
+
+    <section class="set-block">
+      <h3 class="set-label">Gemeinsames Tagebuch</h3>
+      <div class="set-stack" id="family-off">
+        <p class="set-note">Mehrere Handys, ein Tagebuch: Alle sehen dieselben Einträge und können selbst eintragen. Dafür braucht ihr den Familien-Code.</p>
+        <button type="button" class="secondary" id="btn-join">Mit Familien-Code verbinden</button>
+      </div>
+      <div class="set-stack" id="family-on" hidden>
+        <p class="set-note" id="family-status"></p>
+        <button type="button" class="secondary" id="btn-invite">Jemanden dazuholen</button>
+        <button type="button" class="secondary" id="btn-share">Auswertung zeigen (nur ansehen)</button>
+        <button type="button" class="link danger" id="btn-leave">Verbindung trennen</button>
+      </div>
     </section>
 
     <section class="set-block">

@@ -1,7 +1,7 @@
 // Stempelt die Fassung in alle App-Dateien und schreibt die Prüfsummen in sw.js.
 //  - Fassung = Versionsnummer aus app.js + Kurz-Prüfsumme über den Inhalt aller Dateien.
-//  - index.html, app.css, logic.js und app.js tragen dieselbe Fassung. Die App startet nur,
-//    wenn alle vier zusammenpassen (sonst lädt sie neu).
+//  - Alle Seiten, Aussehen- und Programmdateien tragen dieselbe Fassung. App und Auswertung starten nur,
+//    wenn ihre Teile zusammenpassen (sonst laden sie neu).
 //  - sw.js kennt von jeder Datei die Prüfsumme und übernimmt eine neue Fassung nur vollständig.
 // Aufruf: node werkzeuge/version.mjs docs            (stempeln)
 //         node werkzeuge/version.mjs docs --pruefen  (nur prüfen, ob schon gestempelt ist)
@@ -18,15 +18,33 @@ const STAMPS = {
   'index.html': /(<html lang="de" data-fassung=")[^"]*(")/,
   'app.css': /(--fassung: ")[^"]*(";)/,
   'logic.js': /(var BUILD = ')[^']*(';)/,
-  'app.js': /(var BUILD = ')[^']*(';)/
+  'app.js': /(var BUILD = ')[^']*(';)/,
+  'abgleich.js': /(var BUILD = ')[^']*(';)/,
+  'qr.js': /(var BUILD = ')[^']*(';)/,
+  'mitmachen.html': /(<html lang="de" data-fassung=")[^"]*(")/,
+  'auswertung.html': /(<html lang="de" data-fassung=")[^"]*(")/,
+  'auswertung.css': /(--fassung-auswertung: ")[^"]*(";)/,
+  'auswertung.js': /(var BUILD = ')[^']*(';)/
 };
 const SW_VERSION = /(var VERSION = ')[^']*(';)/;
 const SW_FILES = /(var FILES = )\{[\s\S]*?\n\};/;
+
+// mitmachen.html (Ziel der Einladung) ist die App selbst, nur ohne Manifest: Dann merkt sich das iPhone beim Anlegen
+// des Symbols die ganze Adresse samt Code. Die Datei entsteht hier aus index.html und wird nie von Hand geändert.
+const MANIFEST = /<link rel="manifest"[^>]*>\n/;
+const invitePage = (index) => {
+  if (!MANIFEST.test(index)) throw new Error('index.html: Zeile mit dem Manifest nicht gefunden');
+  return index.replace(MANIFEST, '<!-- Automatisch aus index.html erzeugt (werkzeuge/version.mjs), mit Absicht ohne Manifest -->\n');
+};
 
 const sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
 export function stamp(folder = dir, { check = false } = {}) {
   const at = (name) => path.join(folder, name);
+  const derived = Buffer.from(invitePage(fs.readFileSync(at('index.html'), 'utf8')), 'utf8');
+  const missing = !fs.existsSync(at('mitmachen.html'));
+  if (missing && !check) fs.writeFileSync(at('mitmachen.html'), derived);
+  const read = (n) => (n === 'mitmachen.html' ? derived : fs.readFileSync(at(n)));
   const names = fs.readdirSync(folder).filter((n) => !n.startsWith('.') && n !== 'sw.js' && fs.statSync(at(n)).isFile()).sort();
   for (const n of Object.keys(STAMPS)) if (!names.includes(n)) throw new Error('Datei fehlt: ' + n);
 
@@ -34,7 +52,7 @@ export function stamp(folder = dir, { check = false } = {}) {
   const content = {};
   const total = crypto.createHash('sha256');
   for (const n of names) {
-    let data = fs.readFileSync(at(n));
+    let data = read(n);
     if (STAMPS[n]) {
       const text = data.toString('utf8');
       if (!STAMPS[n].test(text)) throw new Error('Stelle für die Fassung fehlt in ' + n);
@@ -54,10 +72,10 @@ export function stamp(folder = dir, { check = false } = {}) {
   const sums = {};
   const writes = [];
   for (const n of names) {
-    let data = fs.readFileSync(at(n));
+    let data = read(n);
     if (STAMPS[n]) {
       const next = content[n].replace(STAMPS[n], `$1${build}$2`);
-      if (next !== content[n]) writes.push([n, next]);
+      if (next !== fs.readFileSync(at(n), 'utf8')) writes.push([n, next]);
       data = Buffer.from(next, 'utf8');
     }
     sums['./' + n] = sha(data);

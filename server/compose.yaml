@@ -1,0 +1,34 @@
+# Familien-Server hinter dem vorhandenen Traefik (Coolify) auf dem Live-Server.
+# Kein offener Port nach außen: erreichbar nur über https://stillen.physiques-unlimited.de
+name: stillen
+services:
+  abgleich:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    container_name: stillen-abgleich
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    volumes:
+      - ./daten:/daten
+    networks: [coolify]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=coolify
+      - traefik.http.middlewares.stillen-https.redirectscheme.scheme=https
+      - traefik.http.routers.stillen-http.entryPoints=http
+      - traefik.http.routers.stillen-http.rule=Host(`stillen.physiques-unlimited.de`)
+      - traefik.http.routers.stillen-http.middlewares=stillen-https
+      - traefik.http.routers.stillen.entryPoints=https
+      - traefik.http.routers.stillen.rule=Host(`stillen.physiques-unlimited.de`)
+      - traefik.http.routers.stillen.tls=true
+      - traefik.http.routers.stillen.tls.certresolver=letsencrypt
+      - traefik.http.services.stillen.loadbalancer.server.port=3040
+networks:
+  coolify:
+    external: true

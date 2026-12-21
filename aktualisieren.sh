@@ -10,15 +10,22 @@ URLS=("https://korchester.github.io/stillen" "https://stillen-mu.vercel.app")
 echo "1/5 Rechen-Tests und Offline-Helfer"
 TZ=Europe/Berlin node werkzeuge/test-logik.mjs
 node werkzeuge/test-sw.mjs
+TZ=Europe/Berlin node werkzeuge/test-abgleich.mjs
 echo "2/5 Fassung stempeln"
 node werkzeuge/version.mjs docs
 VERSION=$(sed -n "s/^var VERSION = '\(.*\)';/\1/p" docs/sw.js)
-echo "3/5 Browser-Tests (acht Teile gleichzeitig, dauert gut eine Minute)"
+echo "3/5 Browser-Tests (zehn Teile gleichzeitig, dauert gut eine Minute)"
 PIDS=()
-for TEIL in 1 2 3 4 5 6 7 8; do node werkzeuge/test-e2e.mjs "--teil=$TEIL/8" & PIDS+=($!); done
+for TEIL in 1 2 3 4 5 6 7 8 9 10; do node werkzeuge/test-e2e.mjs "--teil=$TEIL/10" & PIDS+=($!); done
 SCHLECHT=0
 for PID in "${PIDS[@]}"; do wait "$PID" || SCHLECHT=1; done
 if [ "$SCHLECHT" != 0 ]; then echo "Browser-Tests fehlgeschlagen, nichts hochgeladen." >&2; exit 1; fi
+
+# Die App verweist auf den Familien-Server – der muss vorher laufen
+if ! curl -fsS --max-time 15 https://stillen.physiques-unlimited.de/gesund >/dev/null; then
+  echo "Der Familien-Server antwortet nicht (stillen.physiques-unlimited.de). Nichts hochgeladen." >&2
+  exit 1
+fi
 
 git add -A
 if git diff --cached --quiet; then

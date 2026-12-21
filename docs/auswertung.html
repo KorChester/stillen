@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="de" data-fassung="1.3.0-46ef3264">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stillen – Auswertung</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://stillen.physiques-unlimited.de; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f1ed" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131011" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Stillen Überblick">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="auswertung.css">
+<script src="logic.js" defer></script>
+<script src="abgleich.js" defer></script>
+<script src="auswertung.js" defer></script>
+</head>
+<body class="stats">
+<div class="app">
+  <header class="top">
+    <h1>Auswertung</h1>
+    <a class="link back" id="back" href="./" hidden>Zurück</a>
+  </header>
+  <div class="error-bar" id="error-bar" role="alert" hidden></div>
+  <p class="error-bar load-note" id="load-note">Die Seite lädt gerade nicht. Bitte das Internet prüfen und noch einmal öffnen.</p>
+
+  <form class="card ask" id="ask" novalidate hidden>
+    <h2>Code eingeben</h2>
+    <p class="muted">Den Code oder QR-Code bekommst du von der Mama oder dem Papa.</p>
+    <label class="visually-hidden" for="ask-code">Code</label>
+    <input type="text" id="ask-code" class="code-input" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="20">
+    <p class="preview" id="ask-note" aria-live="polite"></p>
+    <button type="submit" class="primary">Ansehen</button>
+  </form>
+
+  <main id="main" hidden>
+    <section class="card now" aria-label="Zuletzt">
+      <dl id="now"></dl>
+    </section>
+
+    <section aria-labelledby="today-title">
+      <h2 id="today-title">Heute</h2>
+      <div class="tiles" id="tiles"></div>
+    </section>
+
+    <section aria-labelledby="chart-title">
+      <div class="head">
+        <h2 id="chart-title">Tag für Tag</h2>
+        <div class="range" role="group" aria-label="Zeitraum">
+          <button type="button" data-days="7" aria-pressed="true">7 Tage</button>
+          <button type="button" data-days="14" aria-pressed="false">14</button>
+          <button type="button" data-days="30" aria-pressed="false">30</button>
+        </div>
+      </div>
+      <div class="card chart">
+        <p class="legend" id="legend">
+          <span><i class="key feed"></i>Gestillt</span>
+          <span><i class="key pre"></i>Pre-Milch</span>
+          <span><i class="key dia"></i>Windel</span>
+        </p>
+        <div id="chart"></div>
+        <p class="hint-line">Einen Tag antippen: Unten steht dann alles einzeln.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="list-title">
+      <h2 id="list-title">Heute im Einzelnen</h2>
+      <div class="card list" id="list"></div>
+    </section>
+
+    <section aria-labelledby="table-title">
+      <h2 id="table-title">Zahlen pro Tag</h2>
+      <p class="muted mean" id="mean"></p>
+      <div class="card table-box">
+        <table>
+          <thead><tr><th scope="col">Tag</th><th scope="col">Gestillt</th><th scope="col">Abstand</th><th scope="col">Pre</th><th scope="col">Nass</th><th scope="col">Stuhl</th></tr></thead>
+          <tbody id="table"></tbody>
+        </table>
+      </div>
+      <p class="muted small">Abstand: im Schnitt von Beginn zu Beginn, in Stunden. Pre in Milliliter.</p>
+    </section>
+    <p class="muted small foot" id="foot"></p>
+  </main>
+</div>
+<div class="tip" id="tip" role="status" hidden></div>
+<noscript><p class="noscript">Diese Seite braucht JavaScript.</p></noscript>
+</body>
+</html>

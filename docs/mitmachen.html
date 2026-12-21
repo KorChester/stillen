@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="de" data-fassung="1.3.0-46ef3264">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stillen</title>
+<meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://stillen.physiques-unlimited.de; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f1ed" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131011" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Stillen">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<!-- Automatisch aus index.html erzeugt (werkzeuge/version.mjs), mit Absicht ohne Manifest -->
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="stylesheet" href="app.css">
+<script src="logic.js" defer></script>
+<script src="abgleich.js" defer></script>
+<script src="qr.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<div class="app">
+  <header class="top">
+    <h1>Stillen</h1>
+    <a class="icon-btn" id="btn-stats" href="auswertung.html" aria-label="Auswertung">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M5 20v-7M12 20V5M19 20v-10"/></svg>
+    </a>
+    <button type="button" class="icon-btn" id="btn-settings" aria-label="Einstellungen">
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+    </button>
+  </header>
+
+  <button type="button" class="install-banner" id="install-banner" hidden>
+    Tipp: Stillen als App auf den Home-Bildschirm legen
+  </button>
+  <div class="error-bar" id="error-bar" role="alert" hidden></div>
+  <p class="error-bar load-note" id="load-note">Die App lädt gerade nicht. Bitte das Internet prüfen und <a href="./">noch einmal öffnen</a>. Die Einträge bleiben erhalten.</p>
+
+  <section class="hero card" id="hero">
+    <div id="idle">
+      <p class="hero-label" id="idle-label"></p>
+      <p class="hero-big" id="idle-big"></p>
+      <p class="hero-detail" id="idle-detail"></p>
+      <p class="hero-next" id="idle-next" hidden></p>
+    </div>
+    <div id="running" hidden>
+      <p class="hero-label">Stillt seit <span id="run-since"></span><button type="button" class="link inline" id="btn-adjust">ändern</button></p>
+      <p class="timer" id="timer" role="timer">00:00</p>
+      <div class="chips" role="group" aria-label="Seite">
+        <button type="button" class="chip" id="side-L" aria-pressed="false">Links</button>
+        <button type="button" class="chip" id="side-R" aria-pressed="false">Rechts</button>
+      </div>
+      <p class="hero-detail muted" id="run-gap" hidden></p>
+      <p class="hint" id="run-long" hidden>Läuft schon über 2 Stunden. Vergessen zu stoppen? Tippe auf „Fertig“, dann kannst du das Ende korrigieren.</p>
+      <button type="button" class="link danger" id="btn-discard">Verwerfen</button>
+    </div>
+  </section>
+
+  <section class="mini card" id="last-card" hidden>
+    <p class="mini-row" id="bottle-card" hidden>
+      <span class="mini-label">Pre-Milch</span>
+      <span class="mini-value" id="bottle-last"></span>
+    </p>
+    <p class="mini-row" id="diaper-card" hidden>
+      <span class="mini-label">Windel</span>
+      <span class="mini-value" id="diaper-last"></span>
+    </p>
+  </section>
+
+  <section class="history" aria-labelledby="history-title">
+    <div class="history-head">
+      <h2 id="history-title">Verlauf</h2>
+      <button type="button" class="link with-icon" id="btn-add">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        Nachtragen
+      </button>
+    </div>
+    <div id="list"></div>
+    <button type="button" class="secondary more" id="btn-more" hidden>Ältere Tage anzeigen</button>
+    <p class="backup-line" id="family-line" hidden></p>
+    <p class="backup-line" id="backup-line" hidden>
+      <span id="backup-when"></span>
+      <button type="button" class="link" id="btn-backup-open">Sichern</button>
+    </p>
+  </section>
+</div>
+
+<nav class="bar" aria-label="Eintragen">
+  <div class="bar-inner">
+    <button type="button" class="main-btn" id="btn-main">
+      <span class="ic" id="ic-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path class="fill" d="M8 5.2v13.6L19 12z"/></svg></span>
+      <span class="ic" id="ic-stop" aria-hidden="true" hidden><svg viewBox="0 0 24 24" width="22" height="22"><rect class="fill" x="6" y="6" width="12" height="12" rx="2.5"/></svg></span>
+      <span id="btn-main-label"><span id="btn-main-word">Stillen</span><span id="btn-main-extra"> starten</span></span>
+    </button>
+    <button type="button" class="side-btn slim" id="btn-bottle" aria-label="Pre-Milch eintragen">Pre</button>
+    <button type="button" class="side-btn" id="btn-diaper">Wickeln</button>
+  </div>
+</nav>
+
+<div class="toast" id="toast" role="status" hidden>
+  <span id="toast-text"></span>
+  <button type="button" id="toast-undo" hidden>Rückgängig</button>
+</div>
+
+<div class="install" id="install" hidden>
+  <div class="install-inner">
+    <img src="icon-180.png" alt="" class="install-icon" width="76" height="76">
+    <h2 id="install-title">Stillen auf den Home-Bildschirm</h2>
+    <p id="install-why">So bleiben die Einträge dauerhaft gespeichert, und die App ist mit einem Tipp da.</p>
+    <ol class="steps">
+      <li>Tippe in Safari auf
+        <span class="share"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3.5v11M8 7.5l4-4 4 4"/><path d="M8 10.5H6.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1H16"/></svg>Teilen</span>.
+        Auf neueren iPhones steckt „Teilen“ im Menü unten links (☰ oder ···).</li>
+      <li>Wähle <b>„Zum Home-Bildschirm“</b>. Steht es nicht da, zuerst auf <b>„Mehr anzeigen“</b> tippen.</li>
+      <li><b>„Als Web-App öffnen“</b> eingeschaltet lassen und <b>„Hinzufügen“</b> tippen.</li>
+      <li id="install-last">Öffne die App ab jetzt immer über das neue Symbol.</li>
+    </ol>
+    <button type="button" class="secondary" id="install-continue">Erst mal im Browser ausprobieren</button>
+    <p class="install-note" id="install-note">Was du im Browser einträgst, kommt nicht mit in die App.</p>
+  </div>
+</div>
+
+<dialog class="stats-view" id="dlg-stats" aria-label="Auswertung"></dialog>
+
+<dialog class="sheet" id="dlg-edit" aria-labelledby="edit-title">
+  <form class="sheet-inner" id="edit-form" novalidate>
+    <div class="sheet-head">
+      <h2 id="edit-title" tabindex="-1" autofocus>Eintrag</h2>
+      <button type="button" class="link" id="edit-cancel">Abbrechen</button>
+    </div>
+    <p class="hint" id="edit-hint" hidden></p>
+    <p class="by" id="edit-by" hidden></p>
+    <div class="field">
+      <label for="edit-date">Datum</label>
+      <input type="date" id="edit-date">
+    </div>
+    <div class="field-row" id="edit-times">
+      <div class="field">
+        <label for="edit-start">Beginn</label>
+        <input type="time" id="edit-start">
+      </div>
+      <div class="field" id="edit-end-field">
+        <label for="edit-end">Ende</label>
+        <input type="time" id="edit-end">
+      </div>
+    </div>
+    <div class="field" id="edit-side-row">
+      <span class="label" id="edit-side-label">Seite (wenn du magst)</span>
+      <div class="chips" role="group" aria-labelledby="edit-side-label">
+        <button type="button" class="chip" id="edit-side-L" aria-pressed="false">Links</button>
+        <button type="button" class="chip" id="edit-side-R" aria-pressed="false">Rechts</button>
+      </div>
+    </div>
+    <p class="preview" id="edit-preview" aria-live="polite"></p>
+    <button type="submit" class="primary" id="edit-save">Speichern</button>
+    <button type="button" class="link danger center" id="edit-delete" hidden>Eintrag löschen</button>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="dlg-diaper" aria-labelledby="diaper-title">
+  <form class="sheet-inner" id="diaper-form" novalidate>
+    <div class="sheet-head">
+      <h2 id="diaper-title" tabindex="-1" autofocus>Wickeln</h2>
+      <button type="button" class="link" id="diaper-cancel">Abbrechen</button>
+    </div>
+    <p class="by" id="diaper-by" hidden></p>
+    <div class="field-row">
+      <div class="field">
+        <label for="diaper-date">Datum</label>
+        <input type="date" id="diaper-date">
+      </div>
+      <div class="field">
+        <label for="diaper-time">Uhrzeit</label>
+        <input type="time" id="diaper-time">
+      </div>
+    </div>
+    <div class="field">
+      <span class="label" id="diaper-question">Was war in der Windel?</span>
+      <div class="kinds" role="group" aria-labelledby="diaper-question">
+        <button type="button" class="kind" id="kind-N" aria-pressed="false">Nass</button>
+        <button type="button" class="kind" id="kind-S" aria-pressed="false">Stuhl</button>
+        <button type="button" class="kind" id="kind-NS" aria-pressed="false">Beides</button>
+      </div>
+    </div>
+    <p class="preview" id="diaper-note" aria-live="polite"></p>
+    <button type="submit" class="primary" id="diaper-save" hidden>Speichern</button>
+    <button type="button" class="link danger center" id="diaper-delete" hidden>Eintrag löschen</button>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="dlg-bottle" aria-labelledby="bottle-title">
+  <form class="sheet-inner" id="bottle-form" novalidate>
+    <div class="sheet-head">
+      <h2 id="bottle-title" tabindex="-1" autofocus>Pre-Milch</h2>
+      <button type="button" class="link" id="bottle-cancel">Abbrechen</button>
+    </div>
+    <p class="by" id="bottle-by" hidden></p>
+    <div class="field-row">
+      <div class="field">
+        <label for="bottle-date">Datum</label>
+        <input type="date" id="bottle-date">
+      </div>
+      <div class="field">
+        <label for="bottle-time">Uhrzeit</label>
+        <input type="time" id="bottle-time">
+      </div>
+    </div>
+    <div class="field">
+      <label for="bottle-ml">Menge in Milliliter</label>
+      <div class="amount">
+        <button type="button" class="step" id="bottle-minus" aria-label="10 Milliliter weniger">−10</button>
+        <label class="amount-box" for="bottle-ml">
+          <span class="amount-inner">
+            <input type="text" id="bottle-ml" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done" placeholder="0">
+            <span class="unit" aria-hidden="true">ml</span>
+          </span>
+        </label>
+        <button type="button" class="step" id="bottle-plus" aria-label="10 Milliliter mehr">+10</button>
+      </div>
+    </div>
+    <p class="preview" id="bottle-note" aria-live="polite"></p>
+    <button type="submit" class="primary" id="bottle-save">Speichern</button>
+    <button type="button" class="link danger center" id="bottle-delete" hidden>Eintrag löschen</button>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="dlg-join" aria-labelledby="join-title">
+  <form class="sheet-inner" id="join-form" novalidate>
+    <div class="sheet-head">
+      <h2 id="join-title" tabindex="-1" autofocus>Gemeinsames Tagebuch</h2>
+      <button type="button" class="link" id="join-cancel">Abbrechen</button>
+    </div>
+    <div class="field">
+      <label for="join-code">Familien-Code</label>
+      <input type="text" id="join-code" class="code-input" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="80">
+    </div>
+    <div class="field">
+      <span class="label" id="join-who">Wer trägt auf diesem Handy ein?</span>
+      <div class="chips names" role="group" aria-labelledby="join-who">
+        <button type="button" class="chip" data-name="Mama" aria-pressed="false">Mama</button>
+        <button type="button" class="chip" data-name="Papa" aria-pressed="false">Papa</button>
+        <button type="button" class="chip" data-name="Oma" aria-pressed="false">Oma</button>
+        <button type="button" class="chip" data-name="Opa" aria-pressed="false">Opa</button>
+      </div>
+      <label class="visually-hidden" for="join-name">Anderer Name</label>
+      <input type="text" id="join-name" autocomplete="off" placeholder="oder ein anderer Name" maxlength="24">
+    </div>
+    <div class="field" id="join-keep" hidden>
+      <span class="label" id="join-keep-label"></span>
+      <div class="chips" role="group" aria-labelledby="join-keep-label">
+        <button type="button" class="chip" id="keep-yes" aria-pressed="true">Mitnehmen</button>
+        <button type="button" class="chip" id="keep-no" aria-pressed="false">Nicht mitnehmen</button>
+      </div>
+    </div>
+    <p class="preview" id="join-note" aria-live="polite"></p>
+    <button type="submit" class="primary" id="join-save">Verbinden</button>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="dlg-share" aria-labelledby="share-title">
+  <div class="sheet-inner">
+    <div class="sheet-head">
+      <h2 id="share-title" tabindex="-1" autofocus>QR-Code</h2>
+      <button type="button" class="link" id="share-close">Fertig</button>
+    </div>
+    <p class="set-note" id="share-text"></p>
+    <div class="qr" id="share-qr"></div>
+    <p class="qr-code" id="share-code"></p>
+    <button type="button" class="secondary" id="share-send">Link verschicken</button>
+    <p class="set-status" id="share-status" aria-live="polite"></p>
+  </div>
+</dialog>
+
+<dialog class="sheet" id="dlg-settings" aria-labelledby="set-title">
+  <div class="sheet-inner">
+    <div class="sheet-head">
+      <h2 id="set-title" tabindex="-1" autofocus>Einstellungen</h2>
+      <button type="button" class="link" id="set-close">Fertig</button>
+    </div>
+
+    <section class="set-block">
+      <label for="set-target" class="set-label">Nächstes Stillen anzeigen</label>
+      <select id="set-target">
+        <option value="0">Aus</option>
+        <option value="90">1½ Std nach Beginn</option>
+        <option value="120">2 Std nach Beginn</option>
+        <option value="150">2½ Std nach Beginn</option>
+        <option value="180">3 Std nach Beginn</option>
+        <option value="210">3½ Std nach Beginn</option>
+        <option value="240">4 Std nach Beginn</option>
+      </select>
+      <p class="set-note">Zeigt oben, wann das nächste Stillen etwa dran ist – gerechnet ab dem Beginn des letzten Stillens.</p>
+    </section>
+
+    <section class="set-block">
+      <h3 class="set-label">Gemeinsames Tagebuch</h3>
+      <div class="set-stack" id="family-off">
+        <p class="set-note">Mehrere Handys, ein Tagebuch: Alle sehen dieselben Einträge und können selbst eintragen. Dafür braucht ihr den Familien-Code.</p>
+        <button type="button" class="secondary" id="btn-join">Mit Familien-Code verbinden</button>
+      </div>
+      <div class="set-stack" id="family-on" hidden>
+        <p class="set-note" id="family-status"></p>
+        <button type="button" class="secondary" id="btn-invite">Jemanden dazuholen</button>
+        <button type="button" class="secondary" id="btn-share">Auswertung zeigen (nur ansehen)</button>
+        <button type="button" class="link danger" id="btn-leave">Verbindung trennen</button>
+      </div>
+    </section>
+
+    <section class="set-block">
+      <h3 class="set-label">Sicherung</h3>
+      <p class="set-note">Die Einträge liegen nur auf diesem Gerät. Eine Sicherung legt eine Kopie ab, zum Beispiel in „Dateien“. Beim Einlesen geht nichts verloren: Es kommen nur fehlende Einträge dazu.</p>
+      <button type="button" class="secondary" id="btn-export">Sicherung erstellen</button>
+      <label class="secondary as-button" for="file-import" id="btn-import" tabindex="0" role="button">Sicherung einlesen</label>
+      <input type="file" id="file-import" class="visually-hidden" accept=".json,application/json">
+      <p class="set-status" id="import-status" aria-live="polite"></p>
+      <p class="set-note" id="info-backup"></p>
+    </section>
+
+    <section class="set-block small">
+      <p id="info-count"></p>
+      <p id="info-storage"></p>
+      <p id="info-version"></p>
+    </section>
+  </div>
+</dialog>
+
+<noscript><p class="noscript">Diese App braucht JavaScript.</p></noscript>
+</body>
+</html>

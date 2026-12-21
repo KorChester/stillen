@@ -24,9 +24,19 @@ Wichtig: Jede Adresse hat ihren eigenen Speicher. Einträge der einen Adresse si
 - **Ändern oder löschen**: Eintrag oder Windel antippen. Löschen braucht zwei Tipps. Nach jeder Aktion gibt es kurz „Rückgängig“.
 - **Einstellungen** (oben rechts): „Nächstes Stillen anzeigen“ und die Sicherung.
 
+- **Auswertung** (Balken oben rechts): heute, Tag für Tag, Zahlen pro Tag.
+
+## Gemeinsames Tagebuch
+
+Mehrere Handys können dasselbe Tagebuch führen. Jedes Handy speichert weiter zuerst bei sich (geht auch ohne Netz) und gleicht dann mit dem Familien-Server ab.
+
+- Einstellungen → „Mit Familien-Code verbinden“: Code eingeben und Namen wählen. Vorhandene Einträge wandern auf Wunsch mit.
+- „Jemanden dazuholen“ zeigt einen QR-Code zum Mitmachen, „Auswertung zeigen“ einen zum reinen Ansehen.
+- Ohne Familien-Code bleibt alles wie bisher nur auf dem Handy.
+
 ## Wo liegen die Daten?
 
-Nur auf dem iPhone, im Speicher der Web-App. Nichts geht an einen Server.
+Auf dem iPhone, im Speicher der Web-App. Nur mit Familien-Code zusätzlich auf dem Familien-Server.
 
 - Das Symbol nicht vom Home-Bildschirm löschen: Dann löscht iOS auch die Einträge.
 - Sicherung: Einstellungen → „Sicherung erstellen“ legt eine Datei ab, zum Beispiel in „Dateien“ (iCloud Drive).
@@ -36,9 +46,15 @@ Nur auf dem iPhone, im Speicher der Web-App. Nichts geht an einen Server.
 
 - `docs/` – die App selbst (GitHub Pages zeigt diesen Ordner)
   - `logic.js` rechnet und speichert, `app.js` ist die Oberfläche, `sw.js` sorgt für Offline-Betrieb und Updates
+  - `abgleich.js` gleicht mit dem Familien-Server ab, `qr.js` zeichnet QR-Codes, `auswertung.*` ist die Auswertungsseite
+  - `mitmachen.html` entsteht automatisch aus `index.html` (Ziel der Einladung), nie von Hand ändern
+- `server/` – Familien-Server (Node mit eingebautem SQLite, keine fremden Pakete)
+  - `server.mjs` – Dienst und Befehle: `familie "Name"`, `familien`, `codes-neu <Nr>`, `epoche`
+  - `Dockerfile`, `compose.yaml` – so läuft er auf dem Server
 - `werkzeuge/` – Tests und Helfer
   - `test-logik.mjs` – Rechen- und Speicher-Tests
   - `test-sw.mjs` – Offline-Helfer: mehrere Fassungen, Wechsel mitten im Laden, gelöschte Speicher
+  - `test-abgleich.mjs` – gemeinsames Tagebuch: mehrere simulierte Handys, schlechtes Netz, falsche Uhren
   - `test-e2e.mjs` – spielt die App in einem unsichtbaren Chrome durch (echte Tipps, verstellbare Uhr, Update, Offline)
   - `version.mjs` – stempelt die Fassung in alle Dateien und die Prüfsummen in `sw.js`
   - `lieferung-pruefen.mjs` – prüft, ob online genau diese Dateien ausgeliefert werden
@@ -63,5 +79,6 @@ Die Adresse der App und der Speichername (`stillen.daten.v1`) dürfen sich nie �
 
     TZ=Europe/Berlin node werkzeuge/test-logik.mjs
     node werkzeuge/test-sw.mjs
+    TZ=Europe/Berlin node werkzeuge/test-abgleich.mjs
     node werkzeuge/test-e2e.mjs
     node werkzeuge/version.mjs docs && node werkzeuge/server.mjs docs 3031 /stillen/

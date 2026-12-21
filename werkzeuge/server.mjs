@@ -1,4 +1,4 @@
-// Kleiner Testserver mit denselben Kopfzeilen wie auf dem Server (nginx.conf).
+// Kleiner Testserver für die App-Dateien. Wohin die Seite Verbindungen aufbauen darf, steht in den Seiten selbst.
 // Aufruf: node werkzeuge/server.mjs docs 3021
 import http from 'node:http';
 import fs from 'node:fs';
@@ -21,9 +21,9 @@ const HEADERS = {
   'X-Robots-Tag': 'noindex, nofollow',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'X-Frame-Options': 'DENY',
+  'X-Frame-Options': 'SAMEORIGIN',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' http: https:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
 };
 
 http.createServer((req, res) => {

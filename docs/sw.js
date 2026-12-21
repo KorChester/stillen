@@ -2,24 +2,33 @@
    VERSION und FILES setzt werkzeuge/version.mjs (läuft in aktualisieren.sh). */
 'use strict';
 
-var VERSION = '1.2.0-afaf21f3';
+var VERSION = '1.3.0-46ef3264';
 var CACHE = 'stillen-' + VERSION;
 // Datei → Prüfsumme (SHA-256). Eine neue Fassung wird nur übernommen, wenn jede Datei genau so ankommt.
 // So landet nie eine Mischung aus alten und neuen Dateien im Offline-Speicher.
 var FILES = {
-  "./app.css": "0cdffa3661cf23067100805b1212403addc073d458123daff2c4fa3414802fe8",
-  "./app.js": "4628e97bd56885f9f9af1e365006e491fe42a93514d05fabb2b6e7e431a88fa5",
+  "./abgleich.js": "428a9ce03bd8526a02c8c070a6e832d77c3e248270dfd12cf2f9a28caee386a8",
+  "./app.css": "7ee166b433e4f83902af5287d1e72d14d50df56059c81e54c8b75ee4fbe1c7f5",
+  "./app.js": "ae6aeea3545e389b4aaeb37e6a3490c7584cdec288e12dccdaa96c344829257e",
+  "./auswertung.css": "f0199e963d1e16a6c69f8ab459874ff02b8d25e52dfabc0529277b3bffd8e5a1",
+  "./auswertung.html": "dbb99e70c361fcf4df760c5b787557b466d522e78865c42b955fd9b5899a8e48",
+  "./auswertung.js": "f4a20401bb8a65896f9081ad48a96cd803262384fff51dee4ed599b1c5e19eb2",
   "./icon-180.png": "f0cd3ef1a68400a0215375f3c82e3c02f6371babc2eb28e6d58ab137aff1751a",
   "./icon-192.png": "c5a8414da8229af4f76156a79c136150c31f9533359bb6bfeacdc0be0e45f6c6",
   "./icon-512.png": "8d37c0af4798c1a8bb377a9181513168715e4ee97e63611119234bd3b5fd3499",
   "./icon-maskable-512.png": "f952ae1797a87b43b95d228f0f9fc8d7edec264f58222369109196e4f34d521a",
-  "./index.html": "cb1999afce5be0d2aea52f6d8a6ab4444b496302a21f1cccee50a78cb3dce6d0",
-  "./logic.js": "6b59692b315be05608bbf3bdceb6b443157b948d7400e22a8f878918819fdbe7",
-  "./manifest.webmanifest": "169992e732f4b0090e527840d010668c5225779e0e72ad9cddbe7533741bb673"
+  "./index.html": "eb82e2d6f02fc1558d1582fc36ba76f6a8dbf92eb89f7b21ef33880c23600764",
+  "./logic.js": "9aeabf28e053f8bef26f97250d0adc5fcb8a4c95cae49c7c89833a38ddef7f29",
+  "./manifest.webmanifest": "169992e732f4b0090e527840d010668c5225779e0e72ad9cddbe7533741bb673",
+  "./mitmachen.html": "497f5b6c36a8be5b551afc1abdfcc409d2768591011fd0427b3982041bb1cdb2",
+  "./qr.js": "bcc52b69fd1e19310ef6f4dee6bde49aa666fbc26aed601b459f0292178b9797"
 };
 var NAMES = Object.keys(FILES);
 var SCOPE = new URL('./', self.location).pathname;
 var SHELL = new URL('./index.html', self.location).pathname;
+// Weitere Seiten neben der App selbst: Auswertung und Einladung
+var PAGES = {};
+['./auswertung.html', './mitmachen.html'].forEach(function (name) { PAGES[new URL(name, self.location).pathname] = name; });
 
 function hex(buffer) {
   var bytes = new Uint8Array(buffer), out = '';
@@ -111,12 +120,12 @@ function fromOthers(key) {
 // Die Seite selbst. Liegt die eigene Fassung im Speicher, gilt ab hier nur noch sie: erst die Speicher
 // voriger Fassungen löschen, dann ausliefern. Fehlt sie, wird nichts gelöscht – dann lieber eine vorige
 // vollständige Fassung zeigen oder aus dem Netz laden.
-function serveShell(request, isShell) {
+function serveShell(request, page, name) {
   return caches.open(CACHE)
-    .then(function (cache) { return cache.match(SHELL); })
+    .then(function (cache) { return cache.match(page); })
     .then(function (hit) {
       if (!hit) {
-        return fromOthers(SHELL).then(function (old) { return old || fromNetwork(request, SHELL, isShell ? './index.html' : null); });
+        return fromOthers(page).then(function (old) { return old || fromNetwork(request, page, name); });
       }
       if (newerComing()) return hit;
       return otherCaches()
@@ -144,7 +153,9 @@ self.addEventListener('fetch', function (event) {
 
   if (req.mode === 'navigate') {
     var isShell = url.pathname === SCOPE || url.pathname === SHELL;
-    event.respondWith(serveShell(req, isShell).catch(function () { return fetch(req); }));
+    var other = PAGES[url.pathname];
+    event.respondWith(serveShell(req, other ? url.pathname : SHELL, other || (isShell ? './index.html' : null))
+      .catch(function () { return fetch(req); }));
     return;
   }
   var name = './' + url.pathname.slice(SCOPE.length);

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 const SOURCE = fs.readFileSync(new URL('../docs/sw.js', import.meta.url), 'utf8');
 const ORIGIN = 'https://beispiel.test';
 const SCOPE = '/stillen/';
-const NAMES = ['index.html', 'app.css', 'logic.js', 'app.js', 'manifest.webmanifest', 'icon-180.png'];
+const NAMES = ['index.html', 'auswertung.html', 'mitmachen.html', 'app.css', 'logic.js', 'app.js', 'manifest.webmanifest', 'icon-180.png'];
 
 let passed = 0, failed = 0;
 const tests = [];
@@ -127,6 +127,37 @@ test('Einrichten legt alle Dateien ab und übernimmt sofort', async () => {
   assert.equal(await a.open(SCOPE + 'irgendwas'), 'index.html der Fassung A', 'jede Adresse der App zeigt die Seite');
   assert.equal(await a.get('/wehen-app/app.js'), null, 'fremde Apps auf derselben Adresse bleiben unberührt');
   assert.equal(await a.get(SCOPE + 'app.js?v=3'), 'app.js der Fassung A');
+});
+
+test('Auswertungsseite: eigene Seite aus dem Speicher, auch ohne Netz und nach einem Update', async () => {
+  const w = world(); w.publish('A');
+  const a = worker(w, 'A'); await a.install(); await a.activate();
+  w.fetched.length = 0;
+  assert.equal(await a.open(SCOPE + 'auswertung.html'), 'auswertung.html der Fassung A');
+  assert.equal(await a.open(SCOPE + 'auswertung.html?x=1'), 'auswertung.html der Fassung A');
+  assert.equal(await a.open(SCOPE + 'mitmachen.html'), 'mitmachen.html der Fassung A');
+  assert.equal(await a.open(SCOPE), 'index.html der Fassung A');
+  assert.deepEqual(w.fetched, []);
+  w.publish('B');
+  const b = worker(w, 'B'); await b.install(); await b.activate();
+  w.online = false;
+  assert.equal(await b.open(SCOPE + 'auswertung.html'), 'auswertung.html der Fassung B');
+  assert.deepEqual([...w.stores.keys()], ['stillen-B'], 'auch diese Seite räumt den alten Speicher auf');
+  // Speicher weg: kommt geprüft aus dem Netz zurück
+  w.stores.clear(); w.online = true;
+  assert.equal(await b.open(SCOPE + 'auswertung.html'), 'auswertung.html der Fassung B');
+  w.online = false;
+  assert.equal(await b.open(SCOPE + 'auswertung.html'), 'auswertung.html der Fassung B');
+});
+
+test('Umstieg: Der vorige Speicher kennt die Auswertungsseite noch nicht', async () => {
+  const w = world(); w.publish('A'); w.net.delete(SCOPE + 'auswertung.html');
+  w.stores.set('stillen-alt', new Map([[ORIGIN + SCOPE + 'index.html', new FakeResponse('alte Seite', ORIGIN + SCOPE + 'index.html')]]));
+  w.publish('B');
+  const b = worker(w, 'B'); await b.install();
+  w.registration.waiting = null;
+  await b.activate();
+  assert.equal(await b.open(SCOPE + 'auswertung.html'), 'auswertung.html der Fassung B');
 });
 
 test('Kaputte Lieferung wird nicht übernommen und hinterlässt nichts', async () => {

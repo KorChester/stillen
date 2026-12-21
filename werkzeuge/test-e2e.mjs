@@ -21,7 +21,12 @@ const TEIL = (process.argv.find((a) => a.startsWith('--teil=')) || '--teil=1/1')
 if (!(TEIL[0] >= 1 && TEIL[0] <= TEIL[1])) { console.error('--teil=1/8 erwartet'); process.exit(2); }
 const WEB_PORT = Number(process.env.E2E_WEB_PORT || 3921 + TEIL[0]);
 const CDP_PORT = Number(process.env.E2E_CDP_PORT || 9543 + TEIL[0]);
+const API_PORT = Number(process.env.E2E_API_PORT || 3960 + TEIL[0]);
 const BASE = `http://localhost:${WEB_PORT}/stillen/`;
+// Andere Handys: gleiche App unter anderem Namen – der Browser gibt jeder Adresse einen eigenen Speicher
+const OMA = `http://oma.localhost:${WEB_PORT}/stillen/`;
+const GAST = `http://gast.localhost:${WEB_PORT}/stillen/`;
+const API = `http://127.0.0.1:${API_PORT}`;
 const SHOTS = process.env.E2E_SHOTS || path.join(os.tmpdir(), 'stillen-e2e');
 const FILTER = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const KEY = 'stillen.daten.v1';
@@ -83,6 +88,7 @@ class Tab {
     });
     const tab = new Tab(ws);
     tab.id = info.id;
+    if (A) Tab.several = true;
     await tab.send('Page.enable');
     await tab.send('Runtime.enable');
     await tab.send('Log.enable');
@@ -187,6 +193,7 @@ class Tab {
   // Echter Tipp in die Mitte des Elements. Öffnet oder schließt er ein Fenster, wartet er danach, bis die
   // Stelle des Tipps wieder frei ist (die App sperrt sie kurz gegen Doppeltipps).
   async tap(sel) {
+    if (Tab.several) await this.send('Page.bringToFront');   // getippt wird immer in dem Fenster, das vorn ist
     const before = await this.openDialog();
     const p = await this.locate(sel);
     assert.ok(!p.err, `${sel}: ${p.err}`);
@@ -261,6 +268,16 @@ class Tab {
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
 let A = null;        // Hauptfenster
+let api = null, apiDir = null;
+const apiEnv = () => ({ ...process.env, PORT: String(API_PORT), STILLEN_DATEN: apiDir, STILLEN_PRO_MINUTE: '100000', STILLEN_ADRESSEN: [BASE, OMA, GAST].map((u) => new URL(u).origin).join(',') });
+function startApi() { api = spawn(process.execPath, [path.join(ROOT, 'server', 'server.mjs')], { stdio: 'ignore', env: apiEnv() }); }
+async function stopApi() { const done = new Promise((r) => api.once('exit', r)); api.kill('SIGTERM'); await done; }
+// Neue Familie auf dem Test-Server: { code, read }
+function newFamily() {
+  const out = execFileSync(process.execPath, [path.join(ROOT, 'server', 'server.mjs'), 'familie', 'Test'], { encoding: 'utf8', env: apiEnv(), stdio: ['ignore', 'pipe', 'ignore'] });
+  const c = out.match(/[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}/g);
+  return { code: c[0], read: c[1] };
+}
 let server = null, chrome = null, profile = null;
 let site = null;     // Kopie von docs/, die der Testserver ausliefert (Tests dürfen sie verändern)
 
@@ -298,7 +315,7 @@ test('Erster Start: leere App, alle Dateien im Offline-Speicher', async () => {
       await new Promise((r) => setTimeout(r, 100));
     }
     return [];`);
-  assert.deepEqual(cached, ['app.css', 'app.js', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'index.html', 'logic.js', 'manifest.webmanifest']);
+  assert.deepEqual(cached, ['abgleich.js', 'app.css', 'app.js', 'auswertung.css', 'auswertung.html', 'auswertung.js', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'index.html', 'logic.js', 'manifest.webmanifest', 'mitmachen.html', 'qr.js']);
 });
 
 test('Stillen: Start, Seite, Neuladen, Stopp, Rückgängig', async () => {
@@ -563,7 +580,9 @@ test('Schnell hintereinander an verschiedenen Stellen: jeder Tipp zählt sofort'
   await A.rawTap(gear.x - 6, gear.y - 3);
   await sleep(100);
   assert.equal(await A.openDialog(), 'dlg-settings', 'dritter Tipp auch nicht');
-  await A.rawTap(gear.x - 150, gear.y + 40);
+  const edge = await A.js(`return document.getElementById('dlg-settings').getBoundingClientRect().top;`);
+  assert.ok(edge >= 12, 'über dem Fenster bleibt ein Rand zum Schließen: ' + edge);
+  await A.rawTap(gear.x - 150, edge / 2);
   await sleep(100);
   assert.equal(await A.openDialog(), '', 'Tipp an anderer Stelle schließt sofort');
 
@@ -1482,7 +1501,7 @@ test('Sicherung erstellen und einlesen', async () => {
   await A.tap('#btn-settings');
   assert.equal(await A.txt('#info-count'), '3 Stillzeiten · 2 Windeln · 2 Mal Pre-Milch seit 18. Dez. 2026');
   assert.equal(await A.txt('#info-backup'), 'Zuletzt gesichert: noch nie');
-  assert.match(await A.txt('#info-version'), /^Version 1\.2\.0/);
+  assert.match(await A.txt('#info-version'), /^Version 1\.3\.0/);
   await A.js(`window.__dl = null;
     URL.createObjectURL = (b) => { window.__blob = b; return 'blob:qa'; };
     HTMLAnchorElement.prototype.click = function () { window.__dl = this.download; };`);
@@ -1718,7 +1737,8 @@ const LAYOUT = `
     const r = el.getBoundingClientRect();
     if (r.bottom < 0 || r.top > vh) continue;   // weiter unten in der Liste: kommt beim Rollen in den freien Bereich
     if (r.left < safe.l - 0.5 || r.right > vw - safe.r + 0.5) out.push('liegt seitlich in der Aussparung: ' + name(el));
-    if (r.top < safe.t - 0.5) out.push('liegt oben unter Statusleiste/Aussparung: ' + name(el) + ' ' + Math.round(r.top) + ' < ' + safe.t);
+    const rolled = dlg && dlg.querySelector('.sheet-inner').scrollTop > 0;   // im Fenster nach oben gerollt: vom Fenster verdeckt, nicht von der Aussparung
+    if (!rolled && r.top < safe.t - 0.5) out.push('liegt oben unter Statusleiste/Aussparung: ' + name(el) + ' ' + Math.round(r.top) + ' < ' + safe.t);
     // Fenster mit langem Inhalt rollen: dort zählt weiter unten, ob das unterste Element erreichbar ist
     const sheet = dlg && dlg.querySelector('.sheet-inner');
     const rolls = sheet && sheet.scrollHeight > sheet.clientHeight + 1;
@@ -1726,7 +1746,7 @@ const LAYOUT = `
     if (fixed && r.bottom > vh - safe.b + 0.5) out.push('liegt unten im Bereich des Home-Balkens: ' + name(el) + ' ' + Math.round(r.bottom) + ' > ' + (vh - safe.b));
   }
   // nichts darf abgeschnitten sein
-  for (const el of scope.querySelectorAll('.c-time, .c-dur, .c-side, .c-gap, .cols span, .day-title, .day-count, .dchip, #btn-main-label, #btn-diaper, .kind, .chip, .primary, .secondary, .link, .hero-big, .timer, .mini-value, .sheet-head h2, input, select, #toast-text, #toast-undo, .step, #btn-bottle, .mini-label, .dd-summary')) {
+  for (const el of scope.querySelectorAll('.c-time, .c-dur, .c-side, .c-gap, .cols span, .day-title, .day-count, .dchip, #btn-main-label, #btn-diaper, .kind, .chip, .primary, .secondary, .link, .hero-big, .timer, .mini-value, .sheet-head h2, input, select, #toast-text, #toast-undo, .step, #btn-bottle, .mini-label, .dd-summary, .qr-code, .by, #family-line')) {
     if (!vis(el) || el.classList.contains('visually-hidden')) continue;
     if (el.scrollWidth > el.clientWidth + 1) out.push('abgeschnitten: ' + name(el) + ' ' + el.scrollWidth + ' > ' + el.clientWidth);
     const r = el.getBoundingClientRect();
@@ -1756,7 +1776,8 @@ const LAYOUT = `
     const r = dlg.getBoundingClientRect();
     if (r.top < -0.5 || r.bottom > vh + 0.5) out.push('Fenster passt nicht auf den Bildschirm: ' + Math.round(r.top) + ' bis ' + Math.round(r.bottom) + ' von ' + vh);
     // Eintrag und Windel: „Abbrechen“ und der Speichern-Knopf sind ohne Rollen zu sehen (auch quer)
-    if (dlg.id !== 'dlg-settings' && !dlg.querySelector('.hint:not([hidden])')) {
+    const long = dlg.id === 'dlg-settings' || ((dlg.id === 'dlg-join' || dlg.id === 'dlg-share') && vh < 700);   // darf rollen
+    if (!long && !dlg.querySelector('.hint:not([hidden])')) {
       for (const el of dlg.querySelectorAll('.sheet-head button, .primary, .kind, .step, .amount-box')) {
         if (!vis(el)) continue;
         const b = el.getBoundingClientRect();
@@ -1810,6 +1831,7 @@ const LAYOUT = `
 
 for (const [w, h, label, insets] of SIZES) test(`Darstellung ${label} (${w}×${h}): nichts abgeschnitten, alles erreichbar`, async () => {
   const found = [];
+  const family = newFamily();
   const check = async (label) => { for (const m of await A.js(`const EXPECT = ${JSON.stringify(A.insets)};` + LAYOUT)) found.push(`${label}: ${m}`); };
   try {
     {
@@ -1856,7 +1878,21 @@ for (const [w, h, label, insets] of SIZES) test(`Darstellung ${label} (${w}×${h
       await A.tap('#edit-cancel');
       await A.tap('#btn-settings');
       await check(`${label}, Einstellungen`);
-      await A.tap('#set-close');
+      await A.tap('#btn-join');
+      await check(`${label}, Verbinden`);
+      await A.tap('#join-save');
+      await check(`${label}, Verbinden mit Fehler`);
+      await A.tap('#join-cancel');
+      await join(A, family.code, 'Mama');
+      await sleep(3600);
+      await check(`${label}, verbunden`);
+      await A.tap('#btn-settings');
+      await check(`${label}, Einstellungen verbunden`);
+      await A.tap('#btn-share');
+      await until('QR-Code fehlt', async () => (await A.openDialog()) === 'dlg-share');
+      await sleep(660);
+      await check(`${label}, QR-Code`);
+      await A.tap('#share-close');
       // laufende Uhr, über 2 Stunden und über 10 Stunden (breite Ziffern)
       await A.tap('#btn-main');
       await A.tap('#side-L');
@@ -1943,7 +1979,20 @@ test('Lesbarkeit: Kontrast hell und dunkel', async () => {
       await A.tap('#btn-settings');
       await A.js(`const p = document.getElementById('import-status'); p.textContent = 'Das ist keine Stillen-Sicherung.'; p.classList.add('error');`);
       await check('Einstellungen');
-      await A.tap('#set-close');
+      await A.tap('#btn-join');
+      await A.tap('#join-form [data-name="Oma"]');
+      await A.tap('#join-save');
+      await check('Verbinden mit Fehler');
+      await A.tap('#join-cancel');
+      const family = newFamily();
+      await join(A, family.code, 'Mama');
+      await A.tap('#btn-settings');
+      await check('Einstellungen verbunden');
+      await A.tap('#btn-invite');
+      await until('QR-Code fehlt', async () => (await A.openDialog()) === 'dlg-share');
+      await sleep(660);
+      await check('QR-Code');
+      await A.tap('#share-close');
       await A.tap('#btn-main');
       await A.tap('#side-R');
       await A.advance(3 * HOUR);
@@ -1959,6 +2008,473 @@ test('Lesbarkeit: Kontrast hell und dunkel', async () => {
     await A.send('Emulation.setEmulatedMedia', { features: [] });
   }
   assert.deepEqual(found, []);
+});
+
+/* ---------- Gemeinsames Tagebuch ---------- */
+
+// Ein zweites „Handy“ öffnen; „done“ schließt es wieder
+async function phone(url, when = '2026-12-19T15:00:00') {
+  const t = await Tab.open();
+  await t.send('Page.navigate', { url });
+  await sleep(150);
+  await t.ready();
+  await t.js(`localStorage.clear(); __qa.set(${ts(when)});`);
+  await t.js('window.__alt = true;');
+  await t.send('Page.navigate', { url: 'about:blank' });
+  await t.send('Page.navigate', { url });
+  await sleep(200);
+  await t.ready();
+  return t;
+}
+const closeTab = (t) => fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${t.id}`).catch(() => {});
+async function until(what, fn, ms = 6000) {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) { last = await fn(); if (last) return last; await sleep(80); }
+  throw new Error(what + ' – zuletzt: ' + JSON.stringify(last));
+}
+async function join(t, code, name) {
+  await t.tap('#btn-settings');
+  await t.tap('#btn-join');
+  await t.fill('#join-code', code);
+  await t.tap(`#join-form [data-name="${name}"]`);
+  await t.tap('#join-save');
+  await until('verbindet nicht', async () => (await t.openDialog()) === '');
+  await sleep(660);
+}
+// Fenster nach vorn holen, wie wenn jemand die App öffnet (im Hintergrund ruht der Abgleich)
+const nudge = async (t) => { await t.send('Page.bringToFront'); await t.js(`window.dispatchEvent(new Event('focus'));`); };
+// „from“ schickt alles ab, dann holt „to“ es sich
+async function handOver(from, to) {
+  await from.send('Page.bringToFront');
+  await until('Abgleich bleibt hängen', () => from.js(`const f = JSON.parse(localStorage.getItem('stillen.familie.v1')); return !f || (!Object.keys(f.zeit).length && !Object.keys(f.weg).length);`));
+  await nudge(to);
+}
+const offline = (t, on) => t.send('Network.enable').then(() => t.send('Network.emulateNetworkConditions', { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }));
+
+test('Familie: vorhandene Einträge wandern mit, Oma trägt ein, beide sehen dasselbe', async () => {
+  const f = newFamily();
+  const old = state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L'), entry('e2', '2026-12-19T11:00:00', '2026-12-19T11:20:00', 'R')],
+    [diaper('d1', '2026-12-19T12:00:00', 'NS')], { bottles: [bottle('b1', '2026-12-19T13:00:00', 60)] });
+  await A.fresh('2026-12-19T15:00:00', old);
+  assert.equal(await A.shown('#family-line'), false, 'ohne Familie sieht alles aus wie immer');
+  assert.equal(await A.shown('#backup-line'), true);
+  await A.tap('#btn-settings');
+  assert.equal(await A.shown('#family-on'), false);
+  await A.tap('#btn-join');
+  assert.match(await A.txt('#join-keep-label'), /stehen schon 4 Einträge/);
+  // Fehler: kein Code, kein Name, falscher Code, Code nur zum Ansehen
+  await A.tap('#join-save');
+  assert.match(await A.txt('#join-note'), /12 Zeichen/);
+  await A.fill('#join-code', f.code.toLowerCase().replace(/-/g, ' '));
+  await A.tap('#join-save');
+  assert.match(await A.txt('#join-note'), /wer hier einträgt/);
+  await A.tap('#join-form [data-name="Mama"]');
+  assert.equal(await A.val('#join-name'), 'Mama');
+  await A.fill('#join-code', '0000-0000-0000');
+  await A.tap('#join-save');
+  await until('Meldung fehlt', async () => /stimmt nicht/.test(await A.txt('#join-note')));
+  await A.fill('#join-code', f.read);
+  await A.tap('#join-save');
+  await until('Meldung fehlt', async () => /nur zum Ansehen/.test(await A.txt('#join-note')));
+  assert.equal(await A.raw('stillen.familie.v1'), null, 'noch nicht verbunden');
+  A.problems.length = 0;
+  await A.fill('#join-code', f.code);
+  await A.tap('#join-save');
+  await until('Meldung fehlt', async () => (await A.txt('#toast-text')) === 'Verbunden als Mama');
+  assert.equal(await A.txt('#family-line'), 'Gemeinsames Tagebuch · Mama');
+  assert.equal(await A.shown('#backup-line'), false);
+  assert.deepEqual((await A.store()).entries, old.entries, 'auf Mamas Handy ändert sich nichts');
+
+  // Oma kommt über den Einladungs-Link
+  const B = await phone(OMA + 'mitmachen.html#' + f.code);
+  try {
+    assert.equal(await B.openDialog(), 'dlg-join');
+    assert.equal(await B.val('#join-code'), f.code);
+    assert.equal(await B.shown('#join-keep'), false, 'nichts mitzunehmen');
+    await sleep(650);
+    await B.tap('#join-form [data-name="Oma"]');
+    await B.tap('#join-save');
+    await until('Oma sieht nichts', async () => (await B.all('.row')).length === 2);
+    assert.equal(await B.js('return location.hash;'), '', 'der Code steht nicht mehr in der Adresse');
+    const a = await A.store(), b = await B.store();
+    assert.deepEqual([b.entries, b.diapers, b.bottles], [a.entries, a.diapers, a.bottles]);
+    // Oma trägt Pre-Milch ein – Mama sieht es und von wem
+    await sleep(700);
+    await B.tap('#btn-bottle');
+    await B.fill('#bottle-ml', '90');
+    await B.tap('#bottle-save');
+    await handOver(B, A);
+    await until('Mama sieht Omas Eintrag nicht', async () => (await A.txt('#bottle-last')) === 'gerade eben · 90 ml');
+    await A.tap('.dchip[data-bottle]');
+    assert.equal(await A.txt('#bottle-by'), 'Eingetragen von Oma');
+    await A.tap('#bottle-cancel');
+    await A.tap('.dchip[data-diaper]');
+    assert.equal(await A.shown('#diaper-by'), false, 'bei eigenen Einträgen steht nichts');
+    await A.tap('#diaper-cancel');
+    // Mama ändert, löscht und nimmt zurück
+    await A.tap('.dchip[data-bottle]');
+    await A.tap('#bottle-plus');
+    await A.tap('#bottle-save');
+    await handOver(A, B);
+    await until('Änderung kommt nicht an', async () => (await B.store()).bottles[0].ml === 100);
+    await A.tap('.dchip[data-bottle]');
+    await A.tap('#bottle-delete');
+    await sleep(650);
+    await A.tap('#bottle-delete');
+    await handOver(A, B);
+    await until('Löschen kommt nicht an', async () => (await B.store()).bottles.length === 1);
+    await A.tap('#toast-undo');
+    await handOver(A, B);
+    await until('Zurücknehmen kommt nicht an', async () => (await B.store()).bottles.length === 2);
+    // Uhr: Mama startet, Oma sieht sie laufen; Mama stoppt
+    await sleep(900);
+    await A.tap('#btn-main');
+    await A.tap('#side-L');
+    await handOver(A, B);
+    await until('Uhr kommt nicht an', async () => (await B.txt('#btn-main-label')) === 'Fertig');
+    assert.equal(await B.pressed('#side-L'), true);
+    await A.advance(12 * MIN);
+    await A.tap('#btn-main');
+    await handOver(A, B);
+    await until('Ende kommt nicht an', async () => (await B.all('.row')).length === 3);
+    assert.equal((await B.store()).running, null);
+    assert.deepEqual((await B.store()).entries, (await A.store()).entries);
+    // ohne Zutun: Neues erscheint von selbst innerhalb weniger Sekunden
+    await B.tap('#btn-diaper');
+    await B.tap('#kind-S');
+    await A.send('Page.bringToFront');
+    await until('erscheint nicht von selbst', async () => (await A.store()).diapers.length === 2, 17000);
+    assert.deepEqual([A.problems, B.problems], [[], []]);
+  } finally { await closeTab(B); }
+});
+
+test('Familie: ohne Netz weiter eintragen, später nachholen; Server kurz weg', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00');
+  await join(A, f.code, 'Mama');
+  const B = await phone(OMA);
+  try {
+    await join(B, f.code, 'Oma');
+    await offline(A, true);
+    await A.tap('#btn-diaper');
+    await A.tap('#kind-N');
+    assert.equal(await A.txt('#diaper-last'), 'gerade eben · nass', 'sofort auf dem Handy');
+    await B.tap('#btn-bottle');
+    await B.fill('#bottle-ml', '70');
+    await B.tap('#bottle-save');
+    await sleep(500);
+    await offline(A, false);
+    await nudge(A);
+    await until('Mama holt nicht nach', async () => (await A.store()).bottles.length === 1);
+    await handOver(A, B);
+    await until('Oma bekommt es nicht', async () => (await B.store()).diapers.length === 1);
+    // Server ist weg: Meldung erst nach einer Weile, Einträge gehen trotzdem; danach kommt alles an
+    await stopApi();
+    await A.tap('#btn-bottle');
+    await A.fill('#bottle-ml', '40');
+    await A.tap('#bottle-save');
+    assert.equal(await A.txt('#family-line'), 'Gemeinsames Tagebuch · Mama', 'ein kurzer Aussetzer macht niemanden nervös');
+    startApi();
+    await waitFor(API + '/gesund', 'Familien-Server');
+    await handOver(A, B);
+    await until('kommt nach dem Ausfall nicht an', async () => (await B.store()).bottles.length === 2);
+    A.problems.length = 0; B.problems.length = 0;
+  } finally { await offline(A, false); await closeTab(B); }
+});
+
+test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
+  await join(A, f.code, 'Mama');
+  await A.tap('#btn-settings');
+  assert.match(await A.txt('#family-status'), /^Verbunden als Mama\. Abgeglichen gerade eben\.$/);
+  // zwei QR-Codes mit dem richtigen Inhalt (gelesen mit dem Leser von Chrome, wenn vorhanden)
+  const read = `const svg = document.querySelector('#share-qr svg'); if (!('BarcodeDetector' in window)) return 'kein Leser';
+    const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg).replace('<svg', '<svg width="600" height="600"'));
+    await img.decode(); const c = document.createElement('canvas'); c.width = c.height = 600; c.getContext('2d').drawImage(img, 0, 0, 600, 600);
+    const r = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c); return r.length ? r[0].rawValue : 'nichts gelesen';`;
+  await A.tap('#btn-invite');
+  assert.equal(await A.openDialog(), 'dlg-share');
+  assert.equal(await A.txt('#share-code'), f.code);
+  const one = await A.js(read);
+  assert.ok(one === 'kein Leser' || one === BASE + 'mitmachen.html#' + f.code, one);
+  await A.tap('#share-close');
+  await A.tap('#btn-settings');
+  await A.tap('#btn-share');
+  await until('zweiter QR-Code fehlt', async () => (await A.openDialog()) === 'dlg-share');
+  assert.equal(await A.txt('#share-code'), f.read, 'der Ansehen-Code ist ein anderer');
+  const two = await A.js(read);
+  assert.ok(two === 'kein Leser' || two === BASE + 'auswertung.html#' + f.read, two);
+  await sleep(660);
+  await A.tap('#share-close');
+
+  // ein Handy mit eigenen Test-Einträgen: nicht mitnehmen
+  const B = await phone(OMA);
+  try {
+    await B.js(`localStorage.setItem(${JSON.stringify(KEY)}, ${JSON.stringify(JSON.stringify(state([], [diaper('test1', '2026-12-19T09:00:00', 'N')])))});`);
+    await B.reload();
+    await B.tap('#btn-settings');
+    await B.tap('#btn-join');
+    assert.match(await B.txt('#join-keep-label'), /steht schon 1 Eintrag/);
+    await B.fill('#join-code', OMA + 'mitmachen.html#' + f.code);   // ganzer Link eingefügt
+    await B.fill('#join-name', 'Tante Ida');
+    await B.tap('#keep-no');
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.all('.row')).length === 1);
+    const b = await B.store();
+    assert.deepEqual([b.entries.length, b.diapers.length], [1, 0], 'nur die gemeinsamen Einträge');
+    assert.ok(await B.js(`return Object.keys(localStorage).some((k) => k.startsWith('stillen.daten.v1.allein.') && localStorage.getItem(k).includes('test1'));`), 'der alte Stand liegt als Kopie daneben');
+    await handOver(B, A); await sleep(400);
+    assert.equal((await A.store()).diapers.length, 0, 'der Test-Eintrag kommt nicht zu Mama');
+    // trennen: Einträge bleiben, danach gleicht nichts mehr ab
+    await B.tap('#btn-settings');
+    await B.tap('#btn-leave');
+    assert.equal(await B.txt('#btn-leave'), 'Wirklich trennen?');
+    await sleep(650);
+    await B.tap('#btn-leave');
+    assert.equal(await B.shown('#family-line'), false);
+    assert.equal((await B.store()).entries.length, 1);
+    await sleep(700);
+    await B.tap('#btn-diaper');
+    await B.tap('#kind-N');
+    await sleep(300); await nudge(A); await sleep(400);
+    assert.equal((await A.store()).diapers.length, 0, 'getrennt heißt getrennt');
+    // wieder verbinden: nichts doppelt
+    await join(B, f.code, 'Oma');
+    await handOver(B, A);
+    await until('kommt nicht an', async () => (await A.store()).diapers.length === 1);
+    assert.equal((await A.store()).entries.length, 1);
+    assert.deepEqual([A.problems, B.problems], [[], []]);
+  } finally { await closeTab(B); }
+});
+
+test('Familie: Einladung am iPhone – Anleitung, neues Symbol, Name wählen; woanders geht es direkt weiter', async () => {
+  const f = newFamily();
+  const B = await Tab.open();
+  const invite = OMA + 'mitmachen.html#' + f.code;
+  const go = async (url) => { await B.js('window.__alt = true;').catch(() => {}); await B.send('Page.navigate', { url: 'about:blank' }); await B.send('Page.navigate', { url }); await sleep(250); };
+  try {
+    // Android oder Computer: ohne Umweg zur Frage nach dem Namen
+    await go(invite); await B.ready();
+    assert.match(await B.js('return location.pathname;'), /\/stillen\/$/);
+    assert.equal(await B.openDialog(), 'dlg-join');
+    assert.equal(await B.val('#join-code'), f.code);
+    // iPhone im Browser: Anleitung; die Seite hat kein Manifest, damit das Symbol die Adresse mit dem Code behält
+    await B.send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1', platform: 'iPhone' });
+    await go(invite);
+    await B.ready();
+    assert.equal(await B.shown('#install'), true, 'zuerst die Anleitung');
+    assert.equal(await B.txt('#install-title'), 'Du bist eingeladen, mit einzutragen');
+    assert.equal(await B.openDialog(), '');
+    assert.equal(await B.js(`return document.querySelectorAll('link[rel="manifest"]').length;`), 0);
+    assert.equal(await B.js('return location.hash;'), '#' + f.code);
+    assert.equal(await B.js('return document.documentElement.scrollWidth <= innerWidth;'), true);
+    assert.deepEqual(await B.js(CONTRAST), []);
+    const buttonFits = await B.js(`const g = document.getElementById('install'); g.scrollTop = g.scrollHeight; return document.getElementById('install-continue').getBoundingClientRect().bottom <= innerHeight;`);
+    assert.equal(buttonFits, true);
+    await B.tap('#install-continue');
+    await until('auch im Browser muss es gehen', async () => (await B.openDialog()) === 'dlg-join');
+    assert.equal(await B.shown('#install'), false, 'keine zweite Anleitung davor');
+    // so startet das neue Symbol: gleiche Adresse, eigener leerer Speicher, als App
+    const { identifier } = await B.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'standalone', { get: () => true });` });
+    await B.js('localStorage.clear(); sessionStorage.clear();');
+    await go(invite); await B.ready();
+    assert.equal(await B.openDialog(), 'dlg-join', 'fragt gleich nach dem Namen');
+    await sleep(650);
+    // weggetippt: beim nächsten Start fragt es noch einmal
+    await B.tap('#join-cancel');
+    await go(invite); await B.ready();
+    assert.equal(await B.openDialog(), 'dlg-join');
+    await sleep(650);
+    await B.tap('#join-form [data-name="Oma"]');
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.txt('#family-line')) === 'Gemeinsames Tagebuch · Oma');
+    assert.match(await B.js('return location.pathname;'), /mitmachen\.html$/, 'keine Weiterleitung – sonst zeigt das iPhone Browser-Leisten');
+    // jeder weitere Start: keine Frage mehr
+    await go(invite); await B.ready();
+    assert.equal(await B.openDialog(), '');
+    assert.equal(await B.txt('#family-line'), 'Gemeinsames Tagebuch · Oma');
+    // auch nicht, wenn inzwischen ein neuer Code gilt oder die Verbindung getrennt wurde
+    await B.js(`const s = JSON.parse(localStorage.getItem('stillen.familie.v1')); s.code = '1111-1111-1111'; localStorage.setItem('stillen.familie.v1', JSON.stringify(s));`);
+    await go(invite); await B.ready();
+    assert.equal(await B.openDialog(), '');
+    await B.js(`localStorage.removeItem('stillen.familie.v1');`);
+    await go(invite); await B.ready();
+    assert.equal(await B.openDialog(), '');
+    await B.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    B.problems = B.problems.filter((x) => !/ 401 /.test(x));
+    assert.deepEqual(B.problems, []);
+  } finally { await closeTab(B); }
+});
+
+/* ---------- Auswertungsseite ---------- */
+
+const statsReady = async (t) => until('Auswertung wird nicht fertig', async () => t.js(`return !window.__alt && document.readyState === 'complete' && (!document.getElementById('main').hidden || !document.getElementById('ask').hidden || !document.getElementById('error-bar').hidden);`).catch(() => false));
+
+test('Auswertung aus der App heraus: Zahlen, Tage, Zeitraum', async () => {
+  await A.fresh('2026-12-19T15:00:00', RICH());
+  // aus der App: öffnet sich darüber, ohne die Seite zu verlassen; „Zurück“ schließt es
+  await A.tap('#btn-stats');
+  assert.equal(await A.openDialog(), 'dlg-stats');
+  const inFrame = (body) => A.js(`const d = document.querySelector('#dlg-stats iframe').contentDocument; ${body}`);
+  await until('Auswertung erscheint nicht', async () => inFrame(`return !!d && !!d.getElementById('main') && !d.getElementById('main').hidden && d.querySelectorAll('.d-row').length === 7;`));
+  assert.deepEqual(await inFrame(`const r = document.querySelector('#dlg-stats iframe').getBoundingClientRect(); return [r.left, Math.round(r.width) === innerWidth, Math.round(r.bottom) === innerHeight];`), [0, true, true]);
+  await inFrame(`d.getElementById('back').click();`);
+  await until('schließt nicht', async () => (await A.openDialog()) === '');
+  assert.match(await A.js('return location.pathname;'), /\/stillen\/$/);
+  assert.equal(await A.js(`return document.querySelectorAll('#dlg-stats iframe').length;`), 0);
+  await sleep(700);
+  await A.tap('#btn-main');
+  assert.ok((await A.store()).running, 'die App reagiert danach normal');
+  await A.fresh('2026-12-19T15:00:00', RICH());
+  // die Seite für sich
+  await A.js(`window.__alt = true; location.href = 'auswertung.html';`);
+  await sleep(200);
+  await statsReady(A);
+  try {
+    assert.equal(await A.shown('#back'), true);
+    assert.deepEqual(await A.all('.now dd'), ['vor 2 Std13:00 – 14:05 · Beide Seiten', 'vor 40 Min14:20 · 999 ml', 'vor 10 Min14:50 · Stuhl']);
+    assert.deepEqual(await A.all('.t-value'), ['2Mal', '1419ml', '5von etwa 6', '5Mal']);
+    assert.deepEqual(await A.all('.t-sub'), ['gestern 2', 'gestern 80 ml', 'gestern 1', 'gestern 1']);
+    assert.equal(await A.js(`return document.querySelectorAll('.meter .on').length;`), 5);
+    assert.equal((await A.all('.d-row')).length, 7);
+    assert.equal(await A.txt('#list-title'), 'Heute im Einzelnen');
+    const events = await A.all('.ev');
+    assert.equal(events.length, 15);
+    assert.deepEqual(events.slice(0, 3), ['14:50Windel · Stuhl', '14:20Pre-Milch · 999 ml', '14:10Windel · nass']);
+    assert.ok(events.includes('13:00 – 14:05Gestillt 1:05 Std · L+R'));
+    assert.deepEqual((await A.all('#table tr')).slice(0, 2), ['Heute212:34141955', 'Gestern23:528011']);
+    // anderer Tag, längerer Zeitraum
+    await A.tap('.d-row:nth-of-type(2)');
+    assert.equal(await A.txt('#list-title'), 'Gestern im Einzelnen');
+    assert.equal((await A.all('.ev')).length, 4);
+    await A.tap('.range [data-days="30"]');
+    assert.equal((await A.all('.d-row')).length, 20, 'nur bis zum ersten Eintrag zurück');
+    assert.equal(await A.pressed('.range [data-days="30"]'), true);
+    assert.match(await A.txt('#mean'), /^Im Schnitt pro Tag: /);
+    assert.equal(await A.txt('#list-title'), 'Gestern im Einzelnen', 'der gewählte Tag bleibt');
+    assert.deepEqual(A.problems, []);
+    // offline und zurück in die App
+    await A.js(`document.getElementById('back').click();`);
+    await sleep(200);
+    await A.ready();
+  } finally { await A.goto(BASE); }
+});
+
+test('Auswertung über den QR-Code: sieht alles, ändert nichts, aktualisiert sich', async () => {
+  const f = newFamily();
+  // echte Uhrzeit, weil die Seite nach dem Datum von heute fragt
+  const now = Date.now();
+  await A.fresh(now, state([{ id: 'e1', start: now - 3 * HOUR, end: now - 3 * HOUR + 20 * MIN, side: 'L' }], [], { bottles: [{ id: 'b1', time: now - 2 * HOUR, ml: 60 }] }));
+  await join(A, f.code, 'Mama');
+  const V = await Tab.open();
+  try {
+    await V.send('Page.navigate', { url: GAST + 'auswertung.html#' + f.read });
+    await sleep(200);
+    await statsReady(V);
+    await until('zeigt nichts', async () => (await V.all('.now dd')).length === 3);
+    assert.match((await V.all('.now dd'))[1], /60 ml$/);
+    assert.equal(await V.shown('#back'), false, 'kein Weg in die App zum Eintragen');
+    assert.equal(await V.raw(), null, 'legt keine Einträge auf dem fremden Handy ab');
+    // Mama trägt ein, die Seite holt es sich
+    await A.tap('#btn-bottle');
+    await A.fill('#bottle-ml', '110');
+    await A.tap('#bottle-save');
+    await sleep(500);
+    await V.js(`window.dispatchEvent(new Event('online'));`);
+    await until('aktualisiert sich nicht', async () => /110 ml$/.test((await V.all('.now dd'))[1]));
+    // noch einmal ohne Code in der Adresse geöffnet: weiß ihn noch
+    await V.js(`window.__alt = true; location.href = 'auswertung.html';`);
+    await sleep(200);
+    await statsReady(V);
+    await until('zeigt nichts', async () => (await V.all('.now dd')).length === 3);
+    // kein Netz: letzter Stand bleibt stehen
+    await offline(V, true);
+    await V.js(`window.dispatchEvent(new Event('online'));`);
+    await sleep(400);
+    assert.equal(await V.shown('#main'), true);
+    await offline(V, false);
+    V.problems.length = 0;
+    // falscher Code, Eingabe von Hand
+    await V.js(`localStorage.clear(); window.__alt = true; location.href = 'auswertung.html?neu#0000-0000-0000';`);
+    await sleep(200);
+    await until('fragt nicht nach dem Code', async () => V.shown('#ask').catch(() => false));
+    assert.match(await V.txt('#ask-note'), /gilt nicht/);
+    assert.equal(await V.shown('#main'), false);
+    V.problems.length = 0;
+    await V.fill('#ask-code', f.read.toLowerCase());
+    await V.tap('#ask .primary');
+    await until('Code von Hand geht nicht', async () => V.shown('#main'));
+    V.problems = V.problems.filter((x) => !/ 401 /.test(x));   // die Absage auf den falschen Code war gewollt
+    assert.deepEqual(V.problems, []);
+  } finally { await offline(V, false).catch(() => {}); await closeTab(V); }
+});
+
+test('Auswertung auf allen Bildschirmgrößen, hell und dunkel: nichts abgeschnitten, gut lesbar', async () => {
+  const found = [];
+  const LOOK = `
+    const out = [], vw = innerWidth;
+    const name = (el) => (el.id ? '#' + el.id : '.' + String(el.className).trim().split(/\\s+/).join('.')) + ' „' + el.textContent.trim().slice(0, 24) + '“';
+    const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    if (document.documentElement.scrollWidth > vw) out.push('Seite breiter als der Bildschirm: ' + document.documentElement.scrollWidth);
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;visibility:hidden;padding:0 env(safe-area-inset-right) 0 env(safe-area-inset-left)';
+    document.body.appendChild(probe);
+    const cs = getComputedStyle(probe), sl = parseFloat(cs.paddingLeft), sr = parseFloat(cs.paddingRight);
+    probe.remove();
+    for (const el of document.querySelectorAll('h1, h2, .t-value, .t-label, .t-sub, .d-name, .e-time, .e-text, .e-by, td, tbody th, .range button, .now dd, .legend span, .back')) {
+      if (!vis(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline') out.push('abgeschnitten: ' + name(el));
+      if (r.left < sl - 0.5 || r.right > vw - sr + 0.5) out.push('ragt hinaus: ' + name(el));
+    }
+    for (const el of document.querySelectorAll('.ev')) {
+      const t = el.querySelector('.e-time').getBoundingClientRect(), x = el.querySelector('.e-text').getBoundingClientRect();
+      const range = document.createRange(); range.selectNodeContents(el.querySelector('.e-time'));
+      if (range.getBoundingClientRect().right > x.left - 2) out.push('Uhrzeit stößt an den Text: ' + name(el));
+      if (t.height > 30) out.push('Uhrzeit umgebrochen: ' + name(el));
+    }
+    for (const el of document.querySelectorAll('button, a')) { if (!vis(el)) continue; const r = el.getBoundingClientRect(); if (r.height < 44 || r.width < 44) out.push('Tippfläche zu klein: ' + name(el)); }
+    const box = document.querySelector('.table-box'); if (box.scrollWidth > box.clientWidth + 1) out.push('Tabelle muss seitlich gerollt werden: ' + box.scrollWidth + ' > ' + box.clientWidth);
+    for (const lane of document.querySelectorAll('.lane')) { const l = lane.getBoundingClientRect(); for (const m of lane.querySelectorAll('.m')) { const r = m.getBoundingClientRect(); if (r.left < l.left - 7 || r.right > l.right + 7 || r.top < l.top - 1 || r.bottom > l.bottom + 1) out.push('Zeichen außerhalb des Tages'); } }
+    return out;`;
+  const data = RICH();
+  data.entries[1].side = 'LR';
+  const who = {};
+  for (const x of [...data.diapers, ...data.bottles]) who[x.id] = [1, 'x', x.id.endsWith('1') ? 'Großmutter' : 'Mama'];
+  try {
+    for (const scheme of ['light', 'dark']) {
+      await A.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      await A.goto(BASE);
+      await A.fresh('2026-12-19T15:00:00', data);
+      await A.js(`localStorage.setItem('stillen.familie.v1', JSON.stringify({ v: 1, code: '0000-0000-0000', name: 'Mama', epoche: '', nr: 0, stand: ${JSON.stringify(who)}, zeit: {}, weg: {}, letzter: 1 }));
+        window.__alt = true; location.href = 'auswertung.html';`);
+      await sleep(200);
+      await statsReady(A);
+      for (const [w, h, label, insets] of [...SIZES, [820, 1180, 'iPad', {}], [1440, 900, 'Computer', {}]]) {
+        await A.viewport(w, h, insets);
+        await A.js(`document.querySelector('.range [data-days="${w % 20 ? 7 : 30}"]').click();`);
+        await sleep(40);
+        for (const m of await A.js(LOOK)) found.push(`${scheme}, ${label}: ${m}`);
+      }
+      for (const m of await A.js(CONTRAST)) found.push(`${scheme}: Kontrast ${m}`);
+    }
+    // Fenster zum Eintippen des Codes
+    await A.js(`localStorage.clear(); window.__alt = true; location.reload();`);
+    await sleep(200);
+    await until('fragt nicht nach dem Code', async () => A.shown('#ask').catch(() => false));
+    await A.viewport(320, 568, { top: 20 });
+    await A.tap('#ask .primary');
+    assert.match(await A.txt('#ask-note'), /12 Zeichen/);
+    for (const m of [...await A.js(CONTRAST)]) found.push('Code eingeben: Kontrast ' + m);
+    assert.equal(await A.js('return document.documentElement.scrollWidth <= innerWidth;'), true);
+  } finally {
+    await A.send('Emulation.setEmulatedMedia', { features: [] });
+    await A.viewport(375, 812);
+    await A.goto(BASE);
+  }
+  assert.deepEqual([...new Set(found)], []);
 });
 
 test('Bedienhilfen: Namen, Beschriftungen, keine doppelten Kennungen', async () => {
@@ -1979,7 +2495,7 @@ test('Bedienhilfen: Namen, Beschriftungen, keine doppelten Kennungen', async () 
     }
     for (const el of document.querySelectorAll('dialog')) {
       const ref = el.getAttribute('aria-labelledby');
-      if (!ref || !document.getElementById(ref)) out.push('Fenster ohne Titel: ' + el.id);
+      if (!el.getAttribute('aria-label') && (!ref || !document.getElementById(ref))) out.push('Fenster ohne Titel: ' + el.id);
     }
     for (const el of document.querySelectorAll('img')) if (!el.hasAttribute('alt')) out.push('Bild ohne alt');
     for (const el of document.querySelectorAll('[aria-labelledby]')) if (!document.getElementById(el.getAttribute('aria-labelledby'))) out.push('aria-labelledby zeigt ins Leere: ' + (el.id || el.className));
@@ -2369,7 +2885,7 @@ async function waitFor(url, what) {
 }
 
 // Verteilt die Tests so, dass alle Teile etwa gleich lange brauchen. Grobe Dauer in Sekunden, wo sie über 10 liegt:
-const DAUER = { 'Doppeltipps': 42, 'Lesbarkeit': 23, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 15, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
+const DAUER = { 'Familie: Einladung': 5, 'Familie': 20, 'Auswertung über': 16, 'Auswertung': 6, 'Doppeltipps': 42, 'Lesbarkeit': 38, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 32, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
 function teil(list) {
   const cost = (t) => { const k = Object.keys(DAUER).find((n) => t.name.startsWith(n)); return k ? DAUER[k] : 6; };
   const parts = Array.from({ length: TEIL[1] }, () => ({ sum: 0, set: new Set() }));
@@ -2388,7 +2904,15 @@ async function main() {
   }
   site = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-seite-'));
   fs.cpSync(path.join(ROOT, 'docs'), site, { recursive: true });
+  // Die Testkopie spricht mit einem eigenen kleinen Familien-Server statt mit dem echten
+  for (const n of ['abgleich.js', 'index.html', 'auswertung.html']) {
+    const f = path.join(site, n), text = fs.readFileSync(f, 'utf8');
+    assert.ok(text.includes('https://stillen.physiques-unlimited.de'), n + ': Adresse des Familien-Servers fehlt');
+    fs.writeFileSync(f, text.split('https://stillen.physiques-unlimited.de').join(API));
+  }
   stamp(site);
+  apiDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-familie-'));
+  startApi();
   server = spawn(process.execPath, [path.join(HERE, 'server.mjs'), site, String(WEB_PORT), '/stillen/'], { stdio: 'ignore' });
   profile = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-chrome-'));
   chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profile}`, '--no-first-run',
@@ -2396,6 +2920,7 @@ async function main() {
   let failed = 0, ran = 0;
   try {
     await waitFor(BASE, 'Testserver');
+    await waitFor(API + '/gesund', 'Familien-Server');
     await waitFor(`http://127.0.0.1:${CDP_PORT}/json/version`, 'Chrome');
     A = await Tab.open();
     await A.goto(BASE);
@@ -2424,7 +2949,9 @@ async function main() {
   } finally {
     try { chrome.kill(); } catch (e) { /* schon zu */ }
     try { server.kill(); } catch (e) { /* schon zu */ }
+    try { api.kill(); } catch (e) { /* schon zu */ }
     await sleep(300);
+    try { fs.rmSync(apiDir, { recursive: true, force: true }); } catch (e) { /* egal */ }
     try { fs.rmSync(profile, { recursive: true, force: true }); } catch (e) { /* egal */ }
     try { fs.rmSync(site, { recursive: true, force: true }); } catch (e) { /* egal */ }
   }
@@ -2436,5 +2963,6 @@ main().catch((e) => {
   console.error(e);
   try { chrome && chrome.kill(); } catch (x) { /* egal */ }
   try { server && server.kill(); } catch (x) { /* egal */ }
+  try { api && api.kill(); } catch (x) { /* egal */ }
   process.exit(1);
 });
