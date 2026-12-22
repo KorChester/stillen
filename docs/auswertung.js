@@ -5,7 +5,7 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich;
-  var BUILD = '1.3.7-2916f4d7';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.8-ae2d9580';   // setzt werkzeuge/version.mjs
   var RELOAD_KEY = 'stillen.neu-laden';
   var VIEW_KEY = 'stillen.ansehen.v1';
   var INSTEAD_KEY = 'stillen.ansehen.statt.v1';   // Code in der Adresse, für den ein neuerer eingetippt wurde
@@ -386,7 +386,10 @@
       load();
     });
   });
-  $('ask-code').addEventListener('input', function () { G.readCode($('ask-code')); });
+  // Mit dem Finger: Ist der Code vollständig, geht die Tastatur zu, sie verdeckt sonst „Ansehen“
+  var touched = false;
+  $('ask-code').addEventListener('touchstart', function () { touched = true; }, { passive: true });
+  $('ask-code').addEventListener('input', function () { if (G.readCode($('ask-code')) && touched) $('ask-code').blur(); });
   $('ask').addEventListener('submit', function (ev) {
     ev.preventDefault();
     var c = G.readCode($('ask-code'));

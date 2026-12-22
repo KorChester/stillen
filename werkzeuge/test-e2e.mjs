@@ -533,7 +533,9 @@ test('Doppeltipps richten nichts an', async () => {
   // Scharf geschalteter Knopf entschärft sich von selbst
   await A.tap('#btn-discard');
   assert.equal(await A.txt('#btn-discard'), 'Wirklich verwerfen?');
-  await sleep(3700);
+  await sleep(4500);
+  assert.equal(await A.txt('#btn-discard'), 'Wirklich verwerfen?', 'wer langsam liest, hat noch Zeit');
+  await sleep(1800);
   assert.equal(await A.txt('#btn-discard'), 'Verwerfen');
   assert.ok((await A.store()).running);
 });
@@ -2576,11 +2578,11 @@ test('Familie: Ist der Code vollständig, geht die Tastatur zu – am iPhone lie
   assert.deepEqual([await A.val('#join-code'), await active()], [f.code, 'join-code']);
   await clear();
   // Mit dem Finger: Zeichen für Zeichen; erst das letzte schließt die Tastatur
-  const finger = async (sel) => {
-    const p = await A.locate(sel);
-    await A.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: p.x, y: p.y }] });
-    await A.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await A.tap(sel);
+  const finger = async (sel, T = A) => {
+    const p = await T.locate(sel);
+    await T.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: p.x, y: p.y }] });
+    await T.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await T.tap(sel);
   };
   await finger('#join-code');
   for (const c of f.code.slice(0, -1)) { await type(c); assert.equal(await active(), 'join-code', 'noch nicht vollständig'); }
@@ -2600,6 +2602,54 @@ test('Familie: Ist der Code vollständig, geht die Tastatur zu – am iPhone lie
   await A.tap('#join-form [data-name="Papa"]');
   await A.tap('#join-save');
   await until('verbindet nicht', async () => (await A.txt('#toast-text')) === 'Verbunden als Papa');
+  // dasselbe Feld in der Auswertung: mit der Maus bleibt es angewählt, mit dem Finger geht die Tastatur zu
+  const V = await Tab.open();
+  try {
+    await V.send('Page.navigate', { url: GAST + 'auswertung.html' });
+    await until('fragt nicht nach dem Code', async () => V.shown('#ask').catch(() => false));
+    const there = () => V.js('return document.activeElement.id;');
+    await V.tap('#ask-code');
+    await V.send('Input.insertText', { text: f.read });
+    assert.deepEqual([await V.val('#ask-code'), await there()], [f.read, 'ask-code']);
+    await V.js(`document.querySelector('#ask-code').select(); document.execCommand('delete');`);
+    await finger('#ask-code', V);
+    await V.send('Input.insertText', { text: f.read.slice(0, -1) });
+    assert.equal(await there(), 'ask-code');
+    await V.send('Input.insertText', { text: f.read.slice(-1) });
+    assert.deepEqual([await V.val('#ask-code'), await there() === 'ask-code'], [f.read, false]);
+    await V.tap('#ask-go');
+    await until('zeigt nichts an', async () => V.shown('#main'));
+    assert.deepEqual(V.problems, []);
+  } finally { await closeTab(V); }
+});
+
+test('Handy quer mit offener Tastatur: „Speichern“ steht dicht unter der Menge, und das Feld springt nicht', async () => {
+  // Das iPhone rückt das Feld in die Mitte des freien Streifens; darunter bleiben bis zur Leiste der Tastatur rund 80 Punkte
+  try {
+    for (const [w, h, insets] of [[874, 402, { left: 62, right: 62, bottom: 21 }], [812, 375, { left: 50, right: 50, bottom: 21 }], [667, 375, {}]]) {
+      await A.viewport(w, h, insets);
+      await A.fresh('2026-12-19T15:00:00', RICH());
+      const place = () => A.js(`const f = document.querySelector('.amount-box').getBoundingClientRect(), s = document.querySelector('#bottle-save').getBoundingClientRect(), d = document.querySelector('#dlg-bottle').getBoundingClientRect();
+        return { feld: f.top, abstand: s.top - f.bottom, bis: s.bottom - (f.top + f.bottom) / 2, hoehe: d.height, unten: d.bottom - s.bottom };`);
+      for (const open of ['#btn-bottle', '.dchip']) {   // neu und ändern
+        await A.tap(open);
+        if (await A.openDialog() !== 'dlg-bottle') { await A.js(`document.querySelectorAll('dialog[open]').forEach((d) => d.close());`); await A.js(`[...document.querySelectorAll('.dchip')].find((c) => /ml/.test(c.textContent)).click();`); }
+        assert.equal(await A.openDialog(), 'dlg-bottle');
+        await sleep(350);
+        const a = await place();
+        assert.ok(a.bis <= 79 && a.abstand >= 8, `${w}×${h} ${open}: ${JSON.stringify(a)}`);
+        await A.fill('#bottle-ml', '');
+        await A.tap('#bottle-save');
+        assert.equal(await A.txt('#bottle-note'), 'Bitte die Menge in Milliliter eintragen.');
+        const b = await place(), note = await A.js(`const n = document.querySelector('#bottle-note').getBoundingClientRect(), f = document.querySelector('.amount-box').getBoundingClientRect(), s = document.querySelector('#bottle-save').getBoundingClientRect(); return n.top >= f.bottom && n.bottom <= s.top;`);
+        assert.ok(note, 'der Hinweis steht zwischen Feld und Knopf');
+        assert.deepEqual([b.feld, b.hoehe], [a.feld, a.hoehe], 'mit Hinweis bleibt alles stehen, nur der Knopf rückt nach unten');
+        await A.fill('#bottle-ml', '80');
+        assert.deepEqual(await place(), a, 'ohne Hinweis steht der Knopf wieder dicht darunter');
+        await A.tap('#bottle-cancel');
+      }
+    }
+  } finally { await A.viewport(375, 812); }
 });
 
 test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
@@ -3509,11 +3559,14 @@ test('Anleitung in Chrome am iPhone: Code lässt sich kopieren', async () => {
   const f = newFamily(), T = await Tab.open();
   try {
     await T.send('Emulation.setUserAgentOverride', { userAgent: HANDYS['iPhone, Chrome'][1], platform: 'iPhone' });
+    // Abfangen statt wirklich kopieren: Sonst überschreibt jeder Testlauf die Zwischenablage des Computers
+    await T.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'clipboard', { configurable: true, get: () => ({ writeText: (t) => { window.__kopie = t; return Promise.resolve(); } }) });` });
     await T.send('Page.navigate', { url: OMA + 'mitmachen.html#' + f.code });
     await sleep(250); await T.ready();
     assert.equal(await T.txt('#install-copy'), 'Code kopieren');
     await T.tap('#install-copy');
-    await until('kopiert nicht', async () => ['Kopiert', f.code].includes(await T.txt('#install-copy')));
+    await until('kopiert nicht', async () => (await T.txt('#install-copy')) === 'Kopiert');
+    assert.equal(await T.js('return window.__kopie;'), f.code);
     assert.deepEqual(T.problems, []);
   } finally { await closeTab(T); }
 });

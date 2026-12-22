@@ -3,8 +3,8 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
-  var VERSION = '1.3.7';
-  var BUILD = '1.3.7-2916f4d7';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var VERSION = '1.3.8';
+  var BUILD = '1.3.8-ae2d9580';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -431,7 +431,7 @@
     btn.textContent = armedLabel;
     btn.classList.add('armed');
     clearTimeout(btn._disarm);
-    btn._disarm = setTimeout(function () { disarm(btn, label); }, 3500);
+    btn._disarm = setTimeout(function () { disarm(btn, label); }, 6000);   // genug Zeit zum Lesen, auch für Oma und Opa
   }
 
   function disarm(btn, label) {

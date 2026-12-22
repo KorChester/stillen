@@ -1,6 +1,6 @@
 /* Stillen – Auswertungsseite. Grundfarben und Schrift kommen aus app.css. */
 :root {
-  --fassung-auswertung: "1.3.7-2916f4d7";
+  --fassung-auswertung: "1.3.8-ae2d9580";
   /* geprüft auf Unterscheidbarkeit, auch bei Farbenblindheit; Form und Zeile unterscheiden zusätzlich */
   --feed: #b5533d;
   --pre: #257de0;
