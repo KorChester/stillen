@@ -3,8 +3,8 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
-  var VERSION = '1.3.3';
-  var BUILD = '1.3.3-80a176e8';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var VERSION = '1.3.4';
+  var BUILD = '1.3.4-5393b774';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -1157,6 +1157,9 @@
     show($('family-on'), !!fam);
     show($('btn-invite'), !expired);
     show($('btn-share'), !expired);
+    // Mit altem Code kann schon etwas nur hier stehen: dann nichts versprechen
+    setText($('backup-where'), 'Die Einträge liegen ' + (!fam ? 'nur auf diesem Gerät'
+      : expired ? 'auf diesem Gerät' : 'im gemeinsamen Tagebuch und auf diesem Gerät') + '.');
     if (!fam || !$('dlg-settings').open) return;
     var st = G.load(store);
     setText($('family-status'), 'Verbunden als ' + fam.name + '. ' + (syncError ? familyText()

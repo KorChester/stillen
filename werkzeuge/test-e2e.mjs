@@ -2282,9 +2282,13 @@ async function qrReadable(t, text) {
 test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
   const f = newFamily();
   await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
+  await A.tap('#btn-settings');
+  assert.equal(await A.txt('#backup-where'), 'Die Einträge liegen nur auf diesem Gerät.');
+  await A.tap('#set-close'); await sleep(700);
   await join(A, f.code, 'Mama');
   await A.tap('#btn-settings');
   assert.match(await A.txt('#family-status'), /^Verbunden als Mama\. Abgeglichen gerade eben\.$/);
+  assert.equal(await A.txt('#backup-where'), 'Die Einträge liegen im gemeinsamen Tagebuch und auf diesem Gerät.');
   // zwei QR-Codes mit dem richtigen Inhalt, geprüft an dem, was wirklich auf dem Bildschirm steht
   await A.tap('#btn-invite');
   assert.equal(await A.openDialog(), 'dlg-share');
@@ -2325,6 +2329,7 @@ test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
     await B.tap('#btn-leave');
     assert.equal(await B.shown('#family-line'), false);
     assert.equal(await B.shown('#btn-who'), false);
+    assert.equal(await B.txt('#backup-where'), 'Die Einträge liegen nur auf diesem Gerät.');
     assert.equal((await B.raw('stillen.familie.v1')).includes(f.code.replace(/-/g, '')), false, 'der Code ist weg');
     assert.equal((await B.store()).entries.length, 1);
     await sleep(700);
@@ -2602,6 +2607,7 @@ test('Familie: neue Codes für dasselbe Tagebuch; Wechsel in ein anderes vermisc
   await until('merkt es nicht', async () => /gilt nicht mehr/.test(await A.txt('#family-line')));
   await A.tap('#btn-settings');
   assert.deepEqual([await A.shown('#btn-join'), await A.shown('#btn-invite'), await A.shown('#btn-share'), await A.shown('#btn-leave')], [true, false, false, true]);
+  assert.equal(await A.txt('#backup-where'), 'Die Einträge liegen auf diesem Gerät.');
   assert.equal((await A.all('.row')).length, 1, 'die Einträge bleiben zu sehen');
   // solange der alte Code nicht mehr gilt, geht es auf dem Handy normal weiter: löschen und neu eintragen
   await A.tap('#set-close');
