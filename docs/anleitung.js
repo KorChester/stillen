@@ -6,7 +6,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.2-377be337';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.2-8d69c1e1';   // setzt werkzeuge/version.mjs
 
   /* ---------- Welches Gerät, welcher Browser? ---------- */
 
@@ -56,7 +56,7 @@
       if (where.safariOnly) {
         step(['Tippe auf diesen Knopf'], 'knopf');
         step(['Öffne ', { b: 'Safari' }], 'safariApp');
-        step(['Halte dort die Adresse gedrückt und tippe auf ', { b: 'Einsetzen' }], 'einsetzen', 'In Safari geht es dann mit Bildern weiter.');
+        step(['Halte dort die Adresse gedrückt und tippe auf ', { b: 'Einsetzen und öffnen' }], 'einsetzen', 'In Safari geht es dann mit Bildern weiter.');
         return { name: '', viaSafari: true, steps: s };
       }
       if (where.pad) step(['Tippe oben rechts auf ', { i: 'teilen' }], 'ipad');
@@ -120,6 +120,7 @@
     haus: 'M4 11.5L12 4.5l8 7M6.5 10v9h11v-9',
     handyPlus: 'M15 3.5H8a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V13M18 4v6M15 7h6',
     pfeil: 'M5 12h13M13 7l5 5-5 5',
+    ablage: 'M9 4h6v3.5H9zM9 5.5H7a1.5 1.5 0 0 0-1.5 1.5v11.5A1.5 1.5 0 0 0 7 20h10a1.5 1.5 0 0 0 1.5-1.5V7A1.5 1.5 0 0 0 17 5.5h-2',
     kompass: 'M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17zM16.2 7.8l-2.6 5.8-5.8 2.6 2.6-5.8z',
     hand: 'M6 14V4a2 2 0 0 1 4 0v6V9a2 2 0 0 1 4 0v1a2 2 0 0 1 4 0v1a2 2 0 0 1 4 0v3a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82zM10 9v3.5M14 10v2.5M18 11v1.5'
   };
@@ -221,7 +222,7 @@
       return phone('mitte', h('p-sheet', h('p-head', h('p-link', 'Abbrechen'), gap(), hit(h('p-link strong', 'Hinzufügen'))), h('p-row', appIcon(), h('p-label', 'Stillen'))));
     },
     safariApp: function () { return phone('mitte', h('p-home', h('p-tile'), hit(h('p-tile mine', h('p-safari', icon('kompass')), h('p-cap', 'Safari'))), h('p-tile'), h('p-tile'))); },
-    einsetzen: function () { return phone('mitte', h('p-pop', hit(h('p-link strong', 'Einsetzen'))), h('p-addr', h('p-host', 'Suchen oder Adresse'))); },
+    einsetzen: function () { return phone('mitte', h('p-menu', blind(), row('ablage', 'Einsetzen und öffnen', true)), h('p-addr', h('p-host', 'Adresse'))); },
     symbol: function () { return phone('mitte', h('p-home', h('p-tile'), h('p-tile'), hit(h('p-tile mine', appIcon(), h('p-cap', 'Stillen'))), h('p-tile'))); },
     symbolName: function () {
       return phone('mitte', h('p-home', hit(h('p-tile mine', appIcon(), h('p-cap', 'Stillen'))), icon('pfeil', 'p-arrow'), h('p-names', h('p-name', 'Mama'), h('p-name', 'Papa'), h('p-name on', 'Oma'), h('p-name', 'Opa'))));

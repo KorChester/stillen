@@ -15,7 +15,7 @@
   --toast-accent: #f3a58f;
   --toast-edge: transparent;
   --chip-edge: rgba(120, 60, 40, 0.16);
-  --fassung: "1.3.2-377be337";
+  --fassung: "1.3.2-8d69c1e1";
   --side-l: max(16px, env(safe-area-inset-left));
   --side-r: max(16px, env(safe-area-inset-right));
   /* Fenster von unten: höchstens 560 px breit und mittig. Der Abstand zur Aussparung (Handy quer)
@@ -499,8 +499,8 @@ svg .fill { fill: currentColor; stroke: none; }
 .p-safari { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 13px; background: var(--p-blue); color: #ffffff; }
 @media (prefers-color-scheme: dark) { .p-safari { color: #06101c; } }
 .pic .p-safari .ico { width: 38px; height: 38px; }
-.p-pop { align-self: center; margin-bottom: 14px; padding: 5px 12px; border-radius: 14px; background: var(--p-panel); }
-.mitte .p-addr { flex: none; }
+.mitte .p-addr { flex: none; margin-top: 8px; }
+.mitte .p-menu:not(.links):not(.rechts) { align-self: center; width: 96%; }
 .pic .p-arrow { align-self: center; width: 26px; height: 26px; color: var(--p-sub); }
 .p-names { flex-wrap: wrap; gap: 7px; width: 142px; }
 .p-name { padding: 7px 12px; border: 1px solid var(--p-soft); border-radius: 16px; font-size: 13px; font-weight: 600; }
