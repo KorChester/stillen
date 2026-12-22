@@ -3,8 +3,8 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
-  var VERSION = '1.3.5';
-  var BUILD = '1.3.5-895e0520';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var VERSION = '1.3.6';
+  var BUILD = '1.3.6-64fac88b';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -181,11 +181,14 @@
 
   function refresh() {
     if (toastUntil && Date.now() >= toastUntil) hideToast();   // war das Handy zwischendurch gesperrt, gilt „Rückgängig“ nicht mehr
-    var ran = !!db.running;
+    var ran = db.running && L.runId(db.running);
     if (store) db = L.load(store).db;
-    // Hat gerade ein anderes Handy gestartet oder beendet, wechselt der große Knopf womöglich unter dem Finger:
-    // Der Tipp galt noch dem alten Knopf und darf die Uhr der anderen nicht beenden.
-    if (ran !== !!db.running) guardUntil = Math.max(guardUntil, ticks() + 800);
+    // Hat gerade ein anderes Handy gestartet oder beendet, wechselt der große Knopf (oder die Uhr darüber) womöglich unter
+    // dem Finger: Der Tipp galt noch dem alten Stand und darf die Uhr der anderen nicht beenden oder verwerfen.
+    if (ran !== (db.running && L.runId(db.running))) {
+      guardUntil = Math.max(guardUntil, ticks() + 800);
+      disarm($('btn-discard'), 'Verwerfen');
+    }
     renderAll();
     if (hasData()) askPersist();
   }
@@ -265,9 +268,10 @@
     var e = info.last;
     setText($('idle-label'), 'Seit dem letzten Anlegen');
     setText($('idle-big'), L.sinceText(info.since));
-    var detail = L.dayLabel(e.start, now) + ' ' + L.clock(e.start) + ' – ' + L.clock(e.end) +
+    var day = L.dayLabel(e.start, now);   // „Heute 14:05“, aber „Di, 22. Dez., 14:05“
+    var detail = day + (/\d/.test(day) ? ', ' : ' ') + L.clock(e.start) + ' – ' + L.clock(e.end) +
       ' · ' + L.durText(L.minutesBetween(e.start, e.end));
-    if (e.side) detail += ' · ' + L.sideText(e.side, true);
+    if (e.side) detail += ' · ' + L.sideText(e.side, true).replace(' ', '\u00a0');   // „Beide Seiten“ bleibt beisammen
     setText($('idle-detail'), detail);
     if (info.next) {
       setText($('idle-next'), info.overdue ? 'Fällig seit etwa ' + L.clock(info.next) : 'Nächstes etwa um ' + L.clock(info.next));
@@ -409,7 +413,9 @@
     var fn = toastUndo;
     hideToast();
     guardSpot();   // ein zweiter Tipp trifft nicht, was unter der Meldung liegt
-    if (fn && fn()) toast('Zurückgenommen');
+    var done = fn && fn();
+    if (done) toast('Zurückgenommen');
+    else if (done === false) toast('Geht nicht mehr – inzwischen woanders geändert.');
   }
 
   // Gefährliche Knöpfe brauchen zwei Tipps (der zweite frühestens nach 0,6 s – schnelles Mehrfachtippen zählt nicht).
@@ -451,23 +457,33 @@
     if (db.running) stopFeeding(); else startFeeding();
   }
 
+  // Läuft noch die Uhr, die hier zu sehen ist? Der Abgleich kann gerade eine andere gebracht haben.
+  function sameTimer(d) { return !!d.running && !!db.running && L.runId(d.running) === L.runId(db.running); }
+
   function startFeeding() {
     var now = Date.now();
-    mutate(function (d) { return L.startRunning(d, now); });
+    if (!mutate(function (d) { return L.startRunning(d, now); })) return;
+    // Weit unten im Verlauf getippt? Die Uhr und „Links / Rechts“ stehen oben
+    var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' });
   }
 
   function stopFeeding() {
     var now = Date.now();
     var before = null;
     var entry = mutate(function (d) {
+      if (!sameTimer(d)) return false;
       before = d.running;
       return L.stopRunning(d, now);
     });
     if (!entry) return;
     function saved() {
+      // War ein anderes Handy mit dem Beenden schneller, gilt dessen Eintrag
+      var cur = L.getEntry(db, entry.id);
+      if (!unchanged(cur, entry)) { toast(elsewhere(cur)); return; }
       toast('Gespeichert · ' + L.durText(L.minutesBetween(entry.start, entry.end)), function () {
         return mutate(function (d) {
-          if (d.running || !L.getEntry(d, entry.id)) return false;
+          if (d.running || !unchanged(L.getEntry(d, entry.id), entry)) return false;
           L.deleteEntry(d, entry.id);
           return L.restoreRunning(d, before);
         });
@@ -482,7 +498,7 @@
   function onDiscard() {
     twoTap($('btn-discard'), 'Verwerfen', 'Wirklich verwerfen?', function () {
       var removed = null;
-      var ok = mutate(function (d) { removed = L.discardRunning(d); return !!removed; });
+      var ok = mutate(function (d) { removed = sameTimer(d) ? L.discardRunning(d) : null; return !!removed; });
       if (ok && removed) {
         toast('Verworfen', function () {
           return mutate(function (d) { return L.restoreRunning(d, removed); });
@@ -493,7 +509,7 @@
 
   function onSide(which, node) {
     if (!fresh(node)) return;
-    mutate(function (d) { return L.toggleRunningSide(d, which); });
+    mutate(function (d) { return sameTimer(d) && L.toggleRunningSide(d, which); });
   }
 
   /* ---------- Fenster ---------- */
@@ -600,10 +616,11 @@
       original: mode === 'new' ? null : { start: start, end: end },
       before: entry ? { id: entry.id, start: entry.start, end: entry.end, side: entry.side } : null,
       touched: false,
+      endTouched: false,
       dateTouched: false   // erst wenn das Datum von Hand gewählt wurde, gilt es wörtlich
     };
 
-    setText($('edit-title'), mode === 'new' ? 'Nachtragen' : mode === 'running' ? 'Beginn ändern' : 'Eintrag ändern');
+    setText($('edit-title'), mode === 'new' ? 'Stillen nachtragen' : mode === 'running' ? 'Beginn ändern' : 'Eintrag ändern');
     setField($('edit-date'), L.dateValue(start));
     $('edit-date').max = L.dateValue(now);
     setField($('edit-start'), L.clock(start));
@@ -622,6 +639,7 @@
     }
     setText($('edit-hint'), hint);
     show($('edit-hint'), !!hint);
+    setText($('edit-cancel'), hint ? 'So lassen' : 'Abbrechen');   // die lange Zeit ist schon gespeichert
     updateEditPreview();
     openDialog($('dlg-edit'));
   }
@@ -660,22 +678,37 @@
     var now = Date.now();
     var r = resolveEdit(now);
     if (r.error) {
-      setNote('edit-preview', edit.touched ? r.error : '', true);
+      var next = edit.mode === 'new' && r.needsEnd && !edit.endTouched;   // Beginn liegt länger zurück, das Ende steht noch auf jetzt
+      setNote('edit-preview', next ? 'Jetzt noch das Ende einstellen.' : edit.touched ? r.error : '', !next);
       return;
     }
     if (edit.mode === 'running') {
-      setNote('edit-preview', 'Läuft dann seit ' + L.durText(L.minutesBetween(r.start, now)), false);
+      var m = L.minutesBetween(r.start, now);
+      setNote('edit-preview', m < 1 ? 'Läuft dann ab jetzt' : 'Läuft dann seit ' + L.durText(m), false);
       return;
     }
     setNote('edit-preview', L.dayLabel(r.start, now) + ' · Dauer: ' + L.durText(L.minutesBetween(r.start, r.end)) +
-      (r.nextDay ? ' (endet am nächsten Tag)' : ''), false);
+      (r.nextDay ? ' (endet am nächsten Tag)' : '') + alreadyThere(r), false);
+  }
+
+  // Steht für diese Zeit schon ein Eintrag da, vielleicht von jemand anderem? Sonst zählt dasselbe Stillen doppelt.
+  function alreadyThere(r) {
+    function min(t) { return Math.floor(t / L.MIN); }
+    var hit = db.entries.filter(function (e) { return e.id !== edit.id && min(e.start) < min(r.end) && min(e.end) > min(r.start); })[0];
+    return hit ? '. Von ' + L.clock(hit.start) + ' bis ' + L.clock(hit.end) + ' steht schon ein Eintrag.' : '';
   }
 
   function onEditInput(ev) {
     if (!edit) return;
     edit.touched = true;
     if (ev && ev.target && ev.target.id === 'edit-date') edit.dateTouched = true;
+    if (ev && ev.target && ev.target.id === 'edit-end') edit.endTouched = true;
     updateEditPreview();
+  }
+
+  // Steht der Eintrag noch genauso da, wie er hier zu sehen war?
+  function unchanged(cur, before) {
+    return !!cur && ['start', 'end', 'side', 'time', 'kind', 'ml'].every(function (k) { return cur[k] === before[k]; });
   }
 
   // Ein anderes Handy war schneller: Was ist mit dem Eintrag passiert?
@@ -703,7 +736,7 @@
     } else {
       res = mutate(function (d) {
         var cur = L.getEntry(d, id);
-        if (!cur || cur.start !== before.start || cur.end !== before.end || cur.side !== before.side) { other = elsewhere(cur); return false; }
+        if (!unchanged(cur, before)) { other = elsewhere(cur); return false; }
         return L.updateEntry(d, id, { start: r.start, end: r.end, side: side }) || false;
       });
     }
@@ -732,18 +765,22 @@
   function onEditDelete() {
     twoTap($('edit-delete'), 'Eintrag löschen', 'Wirklich löschen?', function () {
       if (!edit || !edit.id) return;
-      var id = edit.id;
-      var removed = null;
-      var ok = mutate(function (d) { removed = L.deleteEntry(d, id); return !!removed; });
+      var id = edit.id, before = edit.before, removed = null, other = '';
+      var ok = mutate(function (d) {
+        var cur = L.getEntry(d, id);
+        if (unchanged(cur, before)) removed = L.deleteEntry(d, id); else other = elsewhere(cur);
+        return !!removed;
+      });
       if (ok === undefined) {
         setNote('edit-preview', 'Konnte nicht löschen. Bitte noch einmal versuchen.', true);
         return;
       }
       edit.unchanged = null;
       closeDialog($('dlg-edit'));
-      if (!removed) { toast(elsewhere(null)); return; }
+      if (other) { toast(other); return; }
       toast('Gelöscht', function () {
-        return mutate(function (d) { return L.addEntry(d, removed) ? true : false; });
+        // Steht er schon wieder da, weil ihn ein anderes Handy zuletzt geändert hat, nicht doppelt anlegen
+        return mutate(function (d) { return !!(L.getEntry(d, removed.id) || L.addEntry(d, removed)); });
       });
     });
   }
@@ -872,7 +909,7 @@
     } else {
       res = mutate(function (d) {
         var cur = L.getDiaper(d, id);
-        if (!cur || cur.time !== before.time || cur.kind !== before.kind) { other = elsewhere(cur); return false; }
+        if (!unchanged(cur, before)) { other = elsewhere(cur); return false; }
         return L.updateDiaper(d, id, { time: time, kind: kind }) || false;
       });
     }
@@ -900,17 +937,20 @@
   function onDiaperDelete() {
     twoTap($('diaper-delete'), 'Eintrag löschen', 'Wirklich löschen?', function () {
       if (!dia || !dia.id) return;
-      var id = dia.id;
-      var removed = null;
-      var ok = mutate(function (d) { removed = L.deleteDiaper(d, id); return !!removed; });
+      var id = dia.id, before = dia.before, removed = null, other = '';
+      var ok = mutate(function (d) {
+        var cur = L.getDiaper(d, id);
+        if (unchanged(cur, before)) removed = L.deleteDiaper(d, id); else other = elsewhere(cur);
+        return !!removed;
+      });
       if (ok === undefined) {
         setNote('diaper-note', 'Konnte nicht löschen. Bitte noch einmal versuchen.', true);
         return;
       }
       closeDialog($('dlg-diaper'));
-      if (!removed) { toast(elsewhere(null)); return; }
+      if (other) { toast(other); return; }
       toast('Gelöscht', function () {
-        return mutate(function (d) { return L.addDiaper(d, removed) ? true : false; });
+        return mutate(function (d) { return !!(L.getDiaper(d, removed.id) || L.addDiaper(d, removed)); });
       });
     });
   }
@@ -919,6 +959,13 @@
 
   function setMl(n) {
     $('bottle-ml').value = n > 0 ? String(n) : '';
+    fitMl();
+  }
+
+  // Das Feld ist so breit wie die Zahl, damit sie zusammen mit „ml“ in der Mitte steht
+  function fitMl() {
+    var input = $('bottle-ml');
+    input.style.width = Math.max(1, input.value.length) + 0.3 + 'ch';
   }
 
   function openBottle(mode, id) {
@@ -1013,6 +1060,7 @@
     bot.oldMl = '';
     var clean = text.slice(0, 3);
     if (clean !== input.value) input.value = clean;
+    fitMl();
     if (bot.touched) showBottleTime(Date.now()); else setNote('bottle-note', '', false);
   }
 
@@ -1050,7 +1098,7 @@
     } else {
       res = mutate(function (d) {
         var cur = L.getBottle(d, id);
-        if (!cur || cur.time !== before.time || cur.ml !== before.ml) { other = elsewhere(cur); return false; }
+        if (!unchanged(cur, before)) { other = elsewhere(cur); return false; }
         return L.updateBottle(d, id, { time: time, ml: ml }) || false;
       });
     }
@@ -1078,17 +1126,20 @@
   function onBottleDelete() {
     twoTap($('bottle-delete'), 'Eintrag löschen', 'Wirklich löschen?', function () {
       if (!bot || !bot.id) return;
-      var id = bot.id;
-      var removed = null;
-      var ok = mutate(function (d) { removed = L.deleteBottle(d, id); return !!removed; });
+      var id = bot.id, before = bot.before, removed = null, other = '';
+      var ok = mutate(function (d) {
+        var cur = L.getBottle(d, id);
+        if (unchanged(cur, before)) removed = L.deleteBottle(d, id); else other = elsewhere(cur);
+        return !!removed;
+      });
       if (ok === undefined) {
         setNote('bottle-note', 'Konnte nicht löschen. Bitte noch einmal versuchen.', true);
         return;
       }
       closeDialog($('dlg-bottle'));
-      if (!removed) { toast(elsewhere(null)); return; }
+      if (other) { toast(other); return; }
       toast('Gelöscht', function () {
-        return mutate(function (d) { return L.addBottle(d, removed) ? true : false; });
+        return mutate(function (d) { return !!(L.getBottle(d, removed.id) || L.addBottle(d, removed)); });
       });
     });
   }
@@ -1119,7 +1170,7 @@
   function syncSoon(ms) {
     if (!fam) return;
     clearTimeout(syncTimer);
-    syncTimer = setTimeout(syncNow, ms);
+    syncTimer = setTimeout(function () { syncTimer = 0; syncNow(); }, ms);
   }
 
   function syncEnv() {
@@ -1358,20 +1409,22 @@
         setNote('join-note', 'Das ist ein anderes Tagebuch als bisher. Bitte auswählen und noch einmal auf „Verbinden“ tippen.', true);
         return;
       }
+      var leave = !keepHere && hasData(), copy = ALONE + Date.now() + (known && known.familie ? '.' + known.familie : '');
+      var keys = [L.KEY, G.KEY, L.KEY_PREV], had = keys.map(function (k) { return store.getItem(k); });
       try {
-        if (!keepHere && hasData()) {
-          // Nicht mitnehmen heißt nicht wegwerfen: Der bisherige Stand bleibt als Kopie auf dem Handy
-          store.setItem(ALONE + Date.now() + (known && known.familie ? '.' + known.familie : ''), store.getItem(L.KEY));
-          var empty = L.emptyDb();
-          empty.settings = db.settings;
-          L.save(store, empty, { allowShrink: true });
+        if (leave) setAside(copy, known, !same);
+        if (same || (!leave && hasData()) || !bringBack(r.family, code, name)) {
+          G.store(store, same && keepHere ? G.rejoin(known, code, name) : G.blank(code, name));
         }
-        G.store(store, same && keepHere ? G.rejoin(known, code, name) : G.blank(code, name));
-        if (joinCode) store.setItem(INVITE_KEY, joinCode);
       } catch (e) {
+        // Kein Platz mehr: Es bleibt alles, wie es war
+        store.removeItem(copy);
+        store.removeItem(L.KEY_PREV);
+        keys.forEach(function (k, i) { if (had[i] === null) store.removeItem(k); else store.setItem(k, had[i]); });
         setNote('join-note', 'Der Speicher ist voll. Bitte auf dem Handy etwas Platz schaffen.', true);
         return;
       }
+      try { if (joinCode) store.setItem(INVITE_KEY, joinCode); } catch (e) { /* dann fragt die Einladung noch einmal */ }
       dropCode();
       loadFamily();
       syncError = '';
@@ -1385,6 +1438,43 @@
     });
   }
 
+  // Nicht mitnehmen heißt nicht wegwerfen: Der bisherige Stand bleibt als Kopie auf dem Handy, eine laufende Uhr als Eintrag
+  // bis jetzt. Geht es in ein anderes Tagebuch, kommt der Merkzettel dazu: Er weiß, was noch nicht abgeglichen ist.
+  function setAside(copy, known, other) {
+    var was = L.load(store).db, old = L.load(store).db, now = Date.now();
+    L.stopRunning(old, now);
+    if (known && known.familie && other) {
+      G.note(known, was, old, now);
+      old.merkzettel = known;
+    }
+    store.setItem(copy, JSON.stringify(old));
+    var empty = L.emptyDb();
+    empty.settings = db.settings;
+    L.save(store, empty, { allowShrink: true });
+  }
+
+  // Zurück im früheren Tagebuch: Es geht weiter, als wäre dieses Handy nur eine Weile ohne Netz gewesen.
+  // false = keine Kopie davon da
+  function bringBack(family, code, name) {
+    var key = '', x = null;
+    for (var i = 0; family && i < store.length; i++) {
+      var k = store.key(i);
+      if (k.indexOf(ALONE) !== 0 || k.slice(ALONE.length).split('.')[1] !== family || k <= key) continue;
+      var y = null;
+      try { y = JSON.parse(store.getItem(k)); } catch (e) { y = null; }
+      if (y && y.merkzettel) { key = k; x = y; }
+    }
+    if (!x) return false;
+    store.setItem(G.KEY, JSON.stringify(x.merkzettel));
+    var st = G.load(store, true), back = L.normalizeDb(x);
+    if (!st) return false;
+    back.settings = db.settings;
+    L.save(store, back, { allowShrink: true });
+    G.store(store, G.rejoin(st, code, name));
+    store.removeItem(key);   // erst jetzt, wo alles wieder steht
+    return true;
+  }
+
   // Die Kopien von „Nicht mitnehmen“ und wie viele Einträge daraus hier fehlen. „into“ = Stand, in den sie eingefügt werden.
   // Gehörten sie zu einem gemeinsamen Tagebuch, hängt dessen Kennung am Namen der Kopie: Angeboten werden sie nur dort,
   // sonst kämen die Einträge eines anderen Kindes in dieses Tagebuch.
@@ -1396,9 +1486,12 @@
       var from = store.key(i).slice(ALONE.length).split('.')[1];
       if (!from || (st && st.familie === from)) keys.push(store.key(i));
     }
+    // Was im gemeinsamen Tagebuch inzwischen ausdrücklich gelöscht wurde, bleibt gelöscht
+    function wanted(e) { return !(st && st.stand[e.id] && st.stand[e.id][1] === null); }
     keys.forEach(function (k) {
       var p = L.parseBackup(store.getItem(k));
-      if (!p.error) n += L.mergeEntries(into, p.entries) + L.mergeDiapers(into, p.diapers) + L.mergeBottles(into, p.bottles);
+      if (p.error) return;
+      n += L.mergeEntries(into, p.entries.filter(wanted)) + L.mergeDiapers(into, p.diapers.filter(wanted)) + L.mergeBottles(into, p.bottles.filter(wanted));
     });
     return { keys: keys, n: n };
   }
@@ -1507,7 +1600,7 @@
       if (!isIOS()) dropCode();   // am iPhone bleibt er stehen: Nur aus der Adresse bekommt ihn ein neues Symbol
       return;
     }
-    if (done === joinCode) return;
+    if (done === joinCode && isStandalone()) return;   // im Browser hat den Link gerade jemand geöffnet, etwa nach dem Trennen
     if (isIOS() && !isStandalone()) {
       showGuide('einladung');
       inviteWaiting = true;
@@ -1564,7 +1657,7 @@
     try {
       if (navigator.storage && navigator.storage.persisted) {
         navigator.storage.persisted().then(function (p) {
-          setText($('info-storage'), p ? 'Speicher: dauerhaft geschützt' : 'Speicher: Standard');
+          setText($('info-storage'), p ? 'Speicher: dauerhaft geschützt' : '');
         }).catch(function () {});
       }
     } catch (e) { /* egal */ }
@@ -1878,7 +1971,10 @@
   // App kommt aus dem Hintergrund nach vorn. Liegt eine neue Fassung bereit, jetzt einmal neu laden –
   // in diesem Moment stört es nicht (kein Fenster offen, noch nichts angetippt).
   function onShow() {
-    if (document.hidden) return;
+    if (document.hidden) {   // gleich nach dem Tippen gesperrt: noch schnell hinausschicken
+      if (syncTimer) { clearTimeout(syncTimer); syncTimer = 0; syncNow(); }
+      return;
+    }
     if (reloadPending && !document.querySelector('dialog[open]')) {
       reloadPending = false;
       window.location.reload();
@@ -2009,7 +2105,8 @@
       afterDialogClosed();
       refresh();
     });
-    $('btn-join').addEventListener('click', function () { closeDialog($('dlg-settings')); openJoin(joinCode); });
+    // Gilt der Code nicht mehr, den das Symbol in der Adresse mitbringt, nicht noch einmal denselben vorschlagen
+    $('btn-join').addEventListener('click', function () { closeDialog($('dlg-settings')); openJoin(fam && fam.code === joinCode ? '' : joinCode); });
     $('btn-who').addEventListener('click', openWho);
     $('who-form').addEventListener('submit', onWhoOther);
     $('who-cancel').addEventListener('click', function () { closeDialog($('dlg-who')); });
@@ -2035,6 +2132,8 @@
     $('dlg-share').addEventListener('click', closeOnBackdrop);
     $('dlg-share').addEventListener('close', afterDialogClosed);
     window.addEventListener('online', function () { syncSoon(0); });
+    // Bei offener Seite eine andere Einladung angetippt: Safari ändert dann nur die Adresse, und es gälte weiter die alte
+    window.addEventListener('hashchange', function () { if (location.hash.length > 1) location.reload(); });
     // Gilt der Code nicht mehr, genügt es, alle paar Minuten nachzusehen
     var beats = 0;
     setInterval(function () { beats++; if (!document.hidden && (syncError !== 'code' || beats % 20 === 0)) syncSoon(0); }, SYNC_EVERY);

@@ -8,6 +8,7 @@ process.env.TZ = 'Europe/Berlin';
 
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -34,6 +35,7 @@ const MIN = 60000, HOUR = 3600000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ts = (s) => new Date(s).getTime();
+const hhmm = (ms) => new Date(ms).toTimeString().slice(0, 5);
 const near = (a, b, tol = 8000) => assert.ok(Math.abs(a - b) <= tol, `${new Date(a).toISOString()} sollte nahe ${new Date(b).toISOString()} sein`);
 
 // Uhr der Seite verstellbar machen (nur „jetzt“; feste Zeitpunkte bleiben, wie sie sind)
@@ -625,7 +627,7 @@ test('Nachtragen, Ändern, Löschen', async () => {
   await A.fresh('2026-12-19T15:00:20');
   await A.tap('#btn-add');
   assert.equal(await A.openDialog(), 'dlg-edit');
-  assert.equal(await A.txt('#edit-title'), 'Nachtragen');
+  assert.equal(await A.txt('#edit-title'), 'Stillen nachtragen');
   assert.equal(await A.val('#edit-date'), '2026-12-19');
   assert.equal(await A.js(`return document.getElementById('edit-date').max;`), '2026-12-19');
   assert.equal(await A.val('#edit-start'), '14:40');
@@ -770,6 +772,50 @@ test('Nachtragen, Ändern, Löschen', async () => {
   assert.equal(await A.raw(), same);
 });
 
+test('Nachtragen: Liegt der Beginn länger zurück, geht es mit dem Ende weiter; steht für die Zeit schon etwas da, steht das dabei', async () => {
+  await A.fresh('2026-12-19T17:20:20', state([entry('da', '2026-12-19T13:00:10', '2026-12-19T13:20:40', 'L'), entry('nacht', '2026-12-18T23:50:00', '2026-12-19T00:15:00')]));
+  const note = () => A.js(`const p = document.getElementById('edit-preview'); return [p.textContent, p.classList.contains('error')];`);
+  await A.tap('#btn-add');
+  assert.deepEqual(await note(), ['Heute · Dauer: 20 Min', false]);
+  await A.fill('#edit-start', '09:30');
+  assert.deepEqual(await note(), ['Jetzt noch das Ende einstellen.', false], 'noch kein Fehler');
+  await A.tap('#edit-save');
+  assert.deepEqual(await note(), ['Das wären 7 Std 50 Min. Bitte die Zeiten prüfen.', true]);
+  assert.equal(await A.openDialog(), 'dlg-edit');
+  await A.fill('#edit-end', '09:50');
+  assert.deepEqual(await note(), ['Heute · Dauer: 20 Min', false]);
+  await A.fill('#edit-end', '16:00');
+  assert.deepEqual(await note(), ['Das wären 6 Std 30 Min. Bitte die Zeiten prüfen.', true], 'selbst eingestellt');
+  const da = '. Von 13:00 bis 13:20 steht schon ein Eintrag.', nacht = '. Von 23:50 bis 00:15 steht schon ein Eintrag.';
+  for (const [from, to, text] of [['13:02', '13:20', 'Heute · Dauer: 18 Min' + da], ['12:30', '13:00', 'Heute · Dauer: 30 Min'], ['13:20', '13:40', 'Heute · Dauer: 20 Min'],
+    ['12:50', '13:30', 'Heute · Dauer: 40 Min' + da], ['13:05', '13:05', 'Heute · Dauer: unter 1 Min' + da], ['00:10', '00:30', 'Heute · Dauer: 20 Min' + nacht],
+    ['23:40', '00:05', 'Gestern · Dauer: 25 Min (endet am nächsten Tag)' + nacht]]) {
+    await A.fill('#edit-start', from); await A.fill('#edit-end', to);
+    assert.deepEqual(await note(), [text, false], from + '–' + to);
+  }
+  await A.fill('#edit-start', '13:02'); await A.fill('#edit-end', '13:20');
+  await A.tap('#edit-save');
+  assert.equal((await A.store()).entries.length, 3, 'nur ein Hinweis: speichern geht trotzdem');
+  await A.tap('.row[data-id="nacht"]');
+  assert.deepEqual(await note(), ['Gestern · Dauer: 25 Min (endet am nächsten Tag)', false], 'warnt nicht vor sich selbst');
+  await A.tap('#edit-cancel');
+  await A.tap('.row[data-id="da"]');
+  assert.equal((await note())[0], 'Heute · Dauer: 20 Min. Von 13:02 bis 13:20 steht schon ein Eintrag.');
+  await A.tap('#edit-cancel');
+});
+
+test('Weit unten im Verlauf auf „Stillen starten“ getippt: Die laufende Uhr ist gleich zu sehen', async () => {
+  const many = Array.from({ length: 60 }, (_, i) => entry('v' + i, new Date(ts('2026-12-19T12:00:00') - i * 3 * HOUR), new Date(ts('2026-12-19T12:20:00') - i * 3 * HOUR)));
+  await A.fresh('2026-12-19T15:00:00', state(many));
+  await A.js('window.scrollTo(0, 900);');
+  await A.tap('#btn-main');
+  assert.ok((await A.store()).running);
+  await until('bleibt unten', () => A.js(`const r = document.getElementById('timer').getBoundingClientRect(); return window.scrollY === 0 && r.top > 0 && r.bottom < innerHeight;`));
+  await A.js('window.scrollTo(0, 900);');
+  await A.tap('#btn-main');
+  assert.deepEqual([await A.shown('#toast'), await A.js('return window.scrollY > 500;')], [true, true], 'bei „Fertig“ bleibt der Verlauf, wo er ist');
+});
+
 test('Sekunden bleiben beim Ändern erhalten, gleiche Minute macht keinen Tag daraus', async () => {
   const data = state([{ id: 'kurz', start: ts('2026-12-19T14:05:40'), end: ts('2026-12-19T14:05:55'), side: '' },
     { id: 'lang', start: ts('2026-12-19T12:05:40'), end: ts('2026-12-19T12:30:10'), side: 'L' }]);
@@ -800,6 +846,7 @@ test('Lange Sitzung: Hinweis und Korrektur', async () => {
   assert.equal(await A.openDialog(), 'dlg-edit', 'nach über 2 Stunden fragt die App nach');
   assert.equal(await A.txt('#edit-title'), 'Eintrag ändern');
   assert.match(await A.txt('#edit-hint'), /^Das waren 3 Std 5 Min\. Falls du vergessen hast zu stoppen/);
+  assert.equal(await A.txt('#edit-cancel'), 'So lassen', 'gespeichert ist es schon');
   assert.equal(await A.val('#edit-end'), '12:05');
   let s = await A.store();
   assert.equal(s.entries.length, 1, 'ist trotzdem schon gespeichert');
@@ -844,6 +891,9 @@ test('Lange Sitzung: Hinweis und Korrektur', async () => {
   await A.tap('#edit-delete');
   assert.equal(await A.txt('#toast-text'), 'Gelöscht');
   assert.equal((await A.store()).entries.length, 2);
+  await A.tap('.row');
+  assert.equal(await A.txt('#edit-cancel'), 'Abbrechen', 'sonst wie immer');
+  await A.tap('#edit-cancel');
 });
 
 test('Tipp neben ein Fenster: Eingetipptes bleibt, ein leeres Fenster schließt', async () => {
@@ -906,6 +956,9 @@ test('Beginn der laufenden Uhr ändern', async () => {
   await A.tap('#btn-adjust');
   await A.fill('#edit-start', '09:50');
   assert.equal(await A.txt('#edit-preview'), 'Läuft dann seit 10 Min');
+  await A.fill('#edit-start', '10:00');
+  assert.equal(await A.txt('#edit-preview'), 'Läuft dann ab jetzt');
+  await A.fill('#edit-start', '09:50');
   assert.equal(await A.val('#edit-date'), '2026-12-19');
   await A.tap('#edit-save');
   assert.equal((await A.store()).running.start, ts('2026-12-19T09:50:00'));
@@ -1853,12 +1906,17 @@ const SIZES = [
   [430, 932, 'großes iPhone', { top: 59, bottom: 34 }],
   [812, 375, 'iPhone mini quer', { left: 50, right: 50, bottom: 21 }],
   [874, 402, 'iPhone 17 quer', { left: 62, right: 62, bottom: 21 }],
-  [667, 375, 'iPhone SE quer', {}]
+  [667, 375, 'iPhone SE quer', {}],
+  [740, 360, 'Android quer', {}],
+  [569, 277, 'Android quer, Schrift 130 %', {}]
 ];
+// Große Schrift: Chrome auf Android vergrößert damit die ganze Seite, sie bekommt also entsprechend weniger Platz
+const GROSS = [[313, 556, 'Android, Schrift 115 %', {}], [277, 492, 'Android, Schrift 130 %', {}], [240, 427, 'Android, Schrift 150 %', {}], [206, 458, 'Android, Schrift 200 %', {}]];
 
 const LAYOUT = `
   const out = [];
   const vw = window.innerWidth, vh = window.innerHeight;
+  const eng = vw < 300 || vh < 300;   // große Schrift: Hier darf gerollt werden, und die Knöpfe unten stehen in zwei Reihen
   const name = (el) => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\\s+/).join('.') : '') + ' „' + el.textContent.trim().slice(0, 24) + '“';
   const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
   if (document.documentElement.scrollWidth > vw) out.push('Seite ist breiter als der Bildschirm: ' + document.documentElement.scrollWidth + ' > ' + vw);
@@ -1887,11 +1945,27 @@ const LAYOUT = `
     if (fixed && r.bottom > vh - safe.b + 0.5) out.push('liegt unten im Bereich des Home-Balkens: ' + name(el) + ' ' + Math.round(r.bottom) + ' > ' + (vh - safe.b));
   }
   // nichts darf abgeschnitten sein
-  for (const el of scope.querySelectorAll('.c-time, .c-dur, .c-side, .c-gap, .cols span, .day-title, .day-count, .dchip, #btn-main-label, #btn-diaper, .kind, .chip, .primary, .secondary, .link, .hero-big, .timer, .mini-value, .sheet-head h2, input, select, #toast-text, #toast-undo, .step, #btn-bottle, .mini-label, .dd-summary, .qr-code, .by, #family-line')) {
+  for (const el of scope.querySelectorAll('.c-time, .c-dur, .c-side, .c-gap, .cols span, .day-title, .day-count, .dchip, #btn-main-label, #btn-diaper, .kind, .chip, .primary, .secondary, .link, .hero-big, .timer, .mini-value, .sheet-head h2, input, select, #toast-text, #toast-undo, .step, #btn-bottle, .mini-label, .dd-summary, .qr-code, .by, #family-line, #who-now')) {
     if (!vis(el) || el.classList.contains('visually-hidden')) continue;
+    if (el.id === 'join-code' && vw < 240) continue;   // 16 Zeichen passen bei doppelter Schrift nicht mehr; das Feld rollt
     if (el.scrollWidth > el.clientWidth + 1) out.push('abgeschnitten: ' + name(el) + ' ' + el.scrollWidth + ' > ' + el.clientWidth);
     const r = el.getBoundingClientRect();
     if (r.left < -0.5 || r.right > vw + 0.5) out.push('ragt seitlich hinaus: ' + name(el));
+  }
+  // Mehrzeiliges: Ragt der Text unten aus seinem Platz heraus, verdeckt ihn das Nächste
+  for (const el of scope.querySelectorAll('p, h2, h3, label, .hint, .preview, button')) {
+    if (!vis(el) || el.classList.contains('visually-hidden') || getComputedStyle(el).display === 'inline') continue;
+    if (el.matches('.timer, .hero-label, .hero-big')) continue;   // Absicht: enge Zeile für große Ziffern, größere Tippfläche für „ändern“
+    if (el.scrollHeight > el.clientHeight + 2) out.push('Text ragt unten heraus: ' + name(el) + ' ' + el.scrollHeight + ' > ' + el.clientHeight);
+  }
+  // Datum und Uhrzeit: Was in den Feldern steht, meldet der Browser nicht als abgeschnitten – also nachmessen
+  const pen = document.createElement('canvas').getContext('2d');
+  for (const el of scope.querySelectorAll('input[type=date], input[type=time]')) {
+    if (!vis(el)) continue;
+    const cs = getComputedStyle(el);
+    pen.font = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+    const need = pen.measureText(el.type === 'date' ? '22.12.2026' : '22:38').width, room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    if (need > room) out.push('Feld zu schmal für seinen Inhalt: ' + name(el) + ' ' + Math.ceil(need) + ' > ' + Math.floor(room));
   }
   // Tippflächen groß genug
   for (const el of scope.querySelectorAll('button, select, input[type=date], input[type=time], label.as-button, label.amount-box')) {
@@ -1908,9 +1982,9 @@ const LAYOUT = `
     const t = toast.getBoundingClientRect();
     toast.hidden = th; undo.hidden = uh;
     for (const el of document.querySelectorAll('#btn-main, #btn-diaper, #btn-bottle, #btn-discard, #edit-save, #edit-delete, .kind, #diaper-save, #diaper-delete, #bottle-save, #bottle-delete')) {
-      if (!vis(el)) continue;
+      if (!vis(el) || (el.matches('.kind') && el.closest('dialog').dataset.mode === 'entry')) continue;   // beim Ändern wählen sie nur aus
       const b = el.getBoundingClientRect();
-      if (b.left < t.right && b.right > t.left && b.top < t.bottom + 8 && b.bottom > t.top - 8) out.push('Kurzmeldung erscheint über einem Knopf: ' + name(el) + ' (' + Math.round(b.top) + '–' + Math.round(b.bottom) + ', Meldung ' + Math.round(t.top) + '–' + Math.round(t.bottom) + ')');
+      if (b.left < t.right && b.right > t.left && b.top < t.bottom + (eng ? 0 : 8) && b.bottom > t.top - (eng ? 0 : 8)) out.push('Kurzmeldung erscheint über einem Knopf: ' + name(el) + ' (' + Math.round(b.top) + '–' + Math.round(b.bottom) + ', Meldung ' + Math.round(t.top) + '–' + Math.round(t.bottom) + ')');
     }
   }
   if (dlg) {
@@ -1918,7 +1992,7 @@ const LAYOUT = `
     if (r.top < -0.5 || r.bottom > vh + 0.5) out.push('Fenster passt nicht auf den Bildschirm: ' + Math.round(r.top) + ' bis ' + Math.round(r.bottom) + ' von ' + vh);
     // Eintrag und Windel: „Abbrechen“ und der Speichern-Knopf sind ohne Rollen zu sehen (auch quer)
     const long = dlg.id === 'dlg-settings' || ((dlg.id === 'dlg-join' || dlg.id === 'dlg-share') && vh < 700);   // darf rollen
-    if (!long && !dlg.querySelector('.hint:not([hidden])')) {
+    if (!long && !eng && !dlg.querySelector('.hint:not([hidden])')) {
       for (const el of dlg.querySelectorAll('.sheet-head button, .primary, .kind, .step, .amount-box')) {
         if (!vis(el)) continue;
         const b = el.getBoundingClientRect();
@@ -1930,7 +2004,7 @@ const LAYOUT = `
       const barTop = Math.min(document.getElementById('btn-main').getBoundingClientRect().top, document.getElementById('btn-diaper').getBoundingClientRect().top);
       for (const el of dlg.querySelectorAll('.kind')) {
         const b = el.getBoundingClientRect();
-        if (vh > 480 && b.bottom > barTop + 0.5 && b.top < vh) out.push('liegt über der unteren Leiste: ' + name(el) + ' ' + Math.round(b.bottom) + ' > ' + Math.round(barTop));
+        if (vh > 480 && !eng && b.bottom > barTop + 0.5 && b.top < vh) out.push('liegt über der unteren Leiste: ' + name(el) + ' ' + Math.round(b.bottom) + ' > ' + Math.round(barTop));
       }
     }
     const inner = dlg.querySelector('.sheet-inner');
@@ -1939,15 +2013,41 @@ const LAYOUT = `
     inner.scrollTop = inner.scrollHeight;
     const last = [...inner.querySelectorAll('button, label.as-button, p')].filter(vis).pop();
     if (last) { const lr = last.getBoundingClientRect(); if (lr.bottom > vh - safe.b + 0.5) out.push('unterstes Element nicht erreichbar: ' + name(last) + ' ' + Math.round(lr.bottom) + ' > ' + (vh - safe.b)); }
+    if (dlg.scrollHeight > dlg.clientHeight + 1) out.push('das Fenster selbst lässt sich verschieben: ' + dlg.scrollHeight + ' > ' + dlg.clientHeight);
+    // Ganz nach unten gerollt: „Fertig“ und „Abbrechen“ stehen trotzdem noch oben im Fenster, und darüber schaut nichts heraus
+    if (!eng && vh > 480 && inner.scrollTop > 20) {
+      const strip = document.elementFromPoint(r.left + r.width / 2, r.top + 3);
+      if (!strip || !strip.closest('.sheet-head')) out.push('über der Kopfzeile schaut etwas heraus: ' + (strip ? name(strip) : 'nichts'));
+    }
+    if (!eng && vh > 480) for (const el of dlg.querySelectorAll('.sheet-head button')) {
+      const b = el.getBoundingClientRect(), hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      if (b.top < r.top - 0.5 || (hit !== el && !el.contains(hit))) out.push('beim Rollen verschwunden: ' + name(el));
+    }
     inner.scrollTop = 0;
+    // Nichts liegt unter der Kopfzeile, solange nicht gerollt ist
+    for (const el of inner.querySelectorAll('label, span, p, h3, input, select, button')) {
+      if (!vis(el) || el.closest('.sheet-head') || el.classList.contains('visually-hidden')) continue;
+      const b = el.getBoundingClientRect(), head = dlg.querySelector('.sheet-head').getBoundingClientRect();
+      if (b.top < head.bottom - 0.5) out.push('liegt unter der Kopfzeile: ' + name(el) + ' ' + Math.round(b.top) + ' < ' + Math.round(head.bottom));
+    }
+    // Menge und „ml“ stehen zusammen in der Mitte ihres Felds (eine Ziffer ist 1ch breit, das Feld 0,3ch breiter als die Zahl)
+    if (dlg.id === 'dlg-bottle') {
+      const field = document.getElementById('bottle-ml'), f = field.getBoundingClientRect(), box = dlg.querySelector('.amount-box').getBoundingClientRect();
+      const n = Math.max(1, field.value.length), from = f.right - f.width * n / (n + 0.3), to = dlg.querySelector('.unit').getBoundingClientRect().right;
+      const off = (from + to) / 2 - (box.left + box.right) / 2;
+      if (Math.abs(off) > 1.5) out.push('Menge steht nicht in der Mitte: ' + off.toFixed(1));
+      pen.font = getComputedStyle(field).fontWeight + ' ' + getComputedStyle(field).fontSize + ' ' + getComputedStyle(field).fontFamily;
+      if (pen.measureText('0'.repeat(n)).width > f.width) out.push('Menge abgeschnitten');
+    }
   } else {
     const bar = document.querySelector('.bar').getBoundingClientRect();
     const main = document.getElementById('btn-main').getBoundingClientRect();
     const side = document.getElementById('btn-diaper').getBoundingClientRect();
-    if (Math.abs(main.top - side.top) > 0.5 || Math.abs(main.height - side.height) > 0.5) out.push('Knöpfe unten stehen schief');
-    const pre = document.getElementById('btn-bottle').getBoundingClientRect();
-    if (main.right > pre.left || pre.right > side.left) out.push('Knöpfe unten überlappen');
-    if (Math.abs(main.top - pre.top) > 0.5 || Math.abs(main.height - pre.height) > 0.5) out.push('Knopf „Pre“ steht schief');
+    const pre = document.getElementById('btn-bottle').getBoundingClientRect(), rows = main.bottom < side.top;
+    if (rows && !eng) out.push('Knöpfe unten stehen untereinander');
+    if (!rows && (Math.abs(main.top - side.top) > 0.5 || Math.abs(main.height - side.height) > 0.5)) out.push('Knöpfe unten stehen schief');
+    if ((!rows && main.right > pre.left) || pre.right > side.left) out.push('Knöpfe unten überlappen');
+    if (Math.abs(side.top - pre.top) > 0.5 || Math.abs(side.height - pre.height) > 0.5) out.push('Knopf „Pre“ steht schief');
     // die Schrift des großen Knopfs bleibt im Knopf
     const word = document.getElementById('btn-main-label').getBoundingClientRect();
     const icon = document.querySelector('#btn-main .ic:not([hidden])').getBoundingClientRect();
@@ -1961,6 +2061,11 @@ const LAYOUT = `
       if (t.left < 0 || t.right > vw || t.top < 0) out.push('Kurzmeldung ragt hinaus');
       if (t.top < gear.bottom - 0.5) out.push('Kurzmeldung verdeckt die Einstellungen');
       if (t.top > vh / 2) out.push('Kurzmeldung sitzt unten statt oben');
+      const big = document.getElementById('idle-big');
+      if (vis(big) && t.height < 60) {   // einzeilige Meldung: Die Zeit darunter bleibt ganz zu sehen
+        const b = big.getBoundingClientRect(), top = b.top + (parseFloat(getComputedStyle(big).lineHeight) - parseFloat(getComputedStyle(big).fontSize) * 0.72) / 2;
+        if (t.bottom > top) out.push('Kurzmeldung verdeckt die Zeit: ' + t.bottom.toFixed(1) + ' > ' + top.toFixed(1));
+      }
     }
     // letztes Listenelement lässt sich über die Leiste rollen
     window.scrollTo(0, document.documentElement.scrollHeight);
@@ -1970,7 +2075,7 @@ const LAYOUT = `
   }
   return out;`;
 
-for (const [w, h, label, insets] of SIZES) test(`Darstellung ${label} (${w}×${h}): nichts abgeschnitten, alles erreichbar`, async () => {
+for (const [w, h, label, insets] of [...SIZES, ...GROSS]) test(`Darstellung ${label} (${w}×${h}): nichts abgeschnitten, alles erreichbar`, async () => {
   const found = [];
   const family = newFamily();
   const check = async (label) => { for (const m of await A.js(`const EXPECT = ${JSON.stringify(A.insets)};` + LAYOUT)) found.push(`${label}: ${m}`); };
@@ -2013,6 +2118,9 @@ for (const [w, h, label, insets] of SIZES) test(`Darstellung ${label} (${w}×${h
       await check(`${label}, Nachtragen`);
       await A.fill('#edit-start', '');
       await check(`${label}, Nachtragen mit Fehler`);
+      await A.fill('#edit-date', '2026-12-18'); await A.fill('#edit-start', '23:50'); await A.fill('#edit-end', '00:35');
+      assert.equal(await A.txt('#edit-preview'), 'Gestern · Dauer: 45 Min (endet am nächsten Tag). Von 00:26 bis 00:48 steht schon ein Eintrag.');
+      await check(`${label}, Nachtragen mit dem längsten Hinweis`);
       await A.tap('#edit-cancel');
       await A.tap('.row');
       await check(`${label}, Eintrag ändern`);
@@ -2131,8 +2239,16 @@ test('Lesbarkeit: Kontrast hell und dunkel', async () => {
       await A.tap('#who-form button[type="submit"]');
       await check('Wer trägt ein?');
       await A.tap('#who-cancel');
+      await A.js(`localStorage.setItem('stillen.daten.v1.allein.1', ${JSON.stringify(JSON.stringify(state([entry('alt', '2026-12-10T10:00:00', '2026-12-10T10:20:00')])))});`);
       await A.tap('#btn-settings');
       await check('Einstellungen verbunden');
+      await A.tap('#btn-old');
+      await check('Dazuholen scharf');
+      const red = (sel) => A.js(`const e = document.querySelector('${sel}'); return [e.textContent, getComputedStyle(e).backgroundColor];`);
+      const [first, color] = await red('#btn-old');
+      await A.tap('#btn-leave');
+      await check('Trennen scharf');
+      assert.deepEqual([first, await red('#btn-leave')], ['Wirklich dazuholen?', ['Wirklich trennen?', color]], 'beide sehen gleich aus');
       await A.tap('#btn-invite');
       await until('QR-Code fehlt', async () => (await A.openDialog()) === 'dlg-share');
       await sleep(660);
@@ -2548,6 +2664,152 @@ test('Familie: Wechselt der große Knopf durch ein anderes Handy, zählt ein Tip
   } finally { await closeTab(B); }
 });
 
+test('Familie: Der Abgleich bringt eine andere Uhr – „Fertig“, „Verwerfen“ und die Seite gelten nur der, die zu sehen war', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00');
+  await join(A, f.code, 'Mama');
+  const B = await phone(OMA);
+  const running = async (t) => { const r = (await t.store()).running; return r && hhmm(r.start) + ' ' + r.side; };
+  // Papas Handy verpasst, dass Mama beendet und zwei Stunden später neu anfängt
+  const missed = async () => {
+    await handOver(A, B);
+    await until('Uhr fehlt', async () => (await A.txt('#run-since')) === (await B.txt('#run-since')));
+    await offline(B, true);
+    await A.send('Page.bringToFront');
+    await A.advance(20 * MIN); await A.tap('#btn-main'); await A.advance(2 * HOUR); await A.tap('#btn-main');
+    await until('Mama nicht abgeglichen', () => A.js(`return !Object.keys(JSON.parse(localStorage.getItem('stillen.familie.v1')).uhr).length;`));
+    await B.send('Page.bringToFront');
+    await B.advance(2 * HOUR + 20 * MIN);
+  };
+  try {
+    await join(B, f.code, 'Papa');
+    await A.send('Page.bringToFront');
+    await A.tap('#btn-main');
+    // „Verwerfen“: Zwischen den beiden Tipps wird aus der alten Uhr Mamas neue
+    await missed();
+    await B.tap('#btn-discard');
+    assert.deepEqual([await B.txt('#btn-discard'), await B.txt('#run-since')], ['Wirklich verwerfen?', '15:00']);
+    await offline(B, false);
+    await nudge(B);
+    await until('neue Uhr fehlt', async () => (await B.txt('#run-since')) === '17:20');
+    assert.equal(await B.txt('#btn-discard'), 'Verwerfen', 'der zweite Tipp fängt von vorn an');
+    await sleep(650);
+    await B.tap('#btn-discard');
+    assert.deepEqual([await running(B), await B.txt('#btn-discard')], ['17:20 ', 'Wirklich verwerfen?']);
+    await until('Knopf bleibt scharf', async () => (await B.txt('#btn-discard')) === 'Verwerfen');
+    // „Fertig“ genau in dem Moment, in dem die Uhr wechselt
+    await missed();
+    await B.js(`window.__hit = 0; const w = document.getElementById('run-since');
+      new MutationObserver((l, o) => { if (w.textContent !== '19:40') return; o.disconnect(); setTimeout(() => { window.__hit = 1; document.getElementById('btn-main').click(); }, 200); }).observe(w, { childList: true, characterData: true, subtree: true });`);
+    await offline(B, false);
+    await nudge(B);
+    await until('tippt nicht', () => B.js('return window.__hit;'));
+    await sleep(300);
+    assert.deepEqual([await running(B), (await B.store()).entries.length], ['19:40 ', 2], 'Mamas neue Uhr läuft weiter');
+    // Der Abgleich hat schon gespeichert, der Bildschirm zeigt noch die alte Uhr (von Hand nachgestellt, deshalb ohne Netz)
+    await offline(B, true);
+    const behind = (side) => B.js(`const d = JSON.parse(localStorage.getItem('${KEY}')); d.running = { start: d.running.start + 60000, side: '${side}' }; localStorage.setItem('${KEY}', JSON.stringify(d));`);
+    await sleep(900);
+    await behind('L');
+    await B.tap('#btn-main');
+    assert.deepEqual([await running(B), (await B.store()).entries.length, await B.txt('#run-since')], ['19:41 L', 2, '19:41']);
+    await behind('L');
+    await B.tap('#side-R');
+    assert.deepEqual([await running(B), await B.txt('#run-since')], ['19:42 L', '19:42']);
+    await B.tap('#btn-discard');
+    await behind('');
+    await sleep(650);
+    await B.tap('#btn-discard');
+    assert.deepEqual([await running(B), await B.txt('#run-since')], ['19:43 ', '19:43']);
+    // und danach geht alles wieder wie gewohnt
+    await sleep(400);
+    await B.tap('#side-R');
+    assert.equal(await running(B), '19:43 R');
+    await sleep(500);
+    await B.tap('#btn-main');
+    assert.deepEqual([await running(B), (await B.store()).entries.length], [null, 3]);
+    assert.deepEqual([A.problems, B.problems.filter((p) => !/ERR_INTERNET_DISCONNECTED/.test(p))], [[], []]);
+  } finally { await closeTab(B); }
+});
+
+test('Familie: Eintrag inzwischen woanders geändert – Löschen und „Rückgängig“ treffen ihn nicht', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T12:05:00', '2026-12-19T12:30:00', 'L')], [diaper('d1', '2026-12-19T12:00:00', 'N')], { bottles: [bottle('b1', '2026-12-19T13:00:00', 60)] }));
+  await join(A, f.code, 'Mama');
+  const B = await phone(OMA);
+  const CHANGED = 'Inzwischen woanders geändert – bitte noch einmal ansehen.';
+  const drop = async (btn) => { await B.tap(btn); await sleep(650); await B.tap(btn); };
+  try {
+    await join(B, f.code, 'Papa');
+    await until('noch nicht abgeglichen', async () => (await B.store()).bottles.length === 1);
+    // Papa hat den Eintrag offen, Mama ändert ihn, Papa löscht das, was er noch vor sich sieht
+    for (const [open, change, save, btn] of [['.row', ['#edit-start', '12:00'], '#edit-save', '#edit-delete'], ['.dchip[data-diaper]', ['#diaper-time', '11:50'], '#diaper-save', '#diaper-delete'], ['.dchip[data-bottle]', ['#bottle-ml', '70'], '#bottle-save', '#bottle-delete']]) {
+      await B.send('Page.bringToFront');
+      await B.tap(open);
+      await A.send('Page.bringToFront');
+      await A.tap(open); await A.fill(...change); await A.tap(save);
+      await handOver(A, B);
+      await until('Änderung fehlt', async () => JSON.stringify((await B.store()).entries.concat((await B.store()).diapers, (await B.store()).bottles)) === JSON.stringify((await A.store()).entries.concat((await A.store()).diapers, (await A.store()).bottles)));
+      await drop(btn);
+      assert.deepEqual([await B.txt('#toast-text'), await B.openDialog()], [CHANGED, ''], btn);
+      await sleep(660);
+    }
+    const s = await B.store();
+    assert.deepEqual([hhmm(s.entries[0].start), hhmm(s.diapers[0].time), s.bottles[0].ml], ['12:00', '11:50', 70]);
+
+    // Mama ist längst fertig, Papas Handy (ohne Netz) zeigt noch die Uhr. Er tippt „Fertig“ …
+    const stale = async (later) => {
+      await B.js(`__qa.set(${await A.js('return Date.now();')});`);
+      await A.send('Page.bringToFront');
+      await sleep(900);
+      await A.tap('#btn-main');
+      await handOver(A, B);
+      await until('Uhr fehlt', async () => !!(await B.store()).running);
+      await offline(B, true);
+      await A.send('Page.bringToFront');
+      await A.advance(20 * MIN); await A.tap('#btn-main');
+      await until('Mama nicht abgeglichen', () => A.js(`return !Object.keys(JSON.parse(localStorage.getItem('stillen.familie.v1')).uhr).length;`));
+      await B.send('Page.bringToFront');
+      await B.advance(20 * MIN + later);
+      await sleep(900);
+      await B.tap('#btn-main');
+    };
+    const online = async () => { await offline(B, false); await nudge(B); };
+    const settled = async (n) => {
+      const mine = (await A.store()).entries;
+      assert.equal(mine.length, n);
+      await until('Mamas Eintrag fehlt', async () => JSON.stringify((await B.store()).entries) === JSON.stringify(mine));
+      await nudge(A); await sleep(500);
+      assert.deepEqual([(await A.store()).entries, (await A.store()).running, (await B.store()).running], [mine, null, null]);
+    };
+    // … und nimmt es zurück, nachdem Mamas Eintrag angekommen ist
+    await stale(5 * MIN);
+    assert.equal(await B.txt('#toast-text'), 'Gespeichert · 25 Min');
+    await online();
+    await until('Mamas Eintrag fehlt', async () => { const e = (await B.store()).entries[0]; return Math.round((e.end - e.start) / MIN) === 20; });
+    await B.tap('#toast-undo');
+    assert.equal(await B.txt('#toast-text'), 'Geht nicht mehr – inzwischen woanders geändert.');
+    await settled(2);
+    // … und löscht den viel zu langen Eintrag, vor und nach dem Abgleich
+    for (const [first, n] of [['Löschen', 3], ['Abgleich', 4]]) {
+      await stale(4 * HOUR);
+      assert.match(await B.txt('#edit-hint'), /Das waren 4 Std 20 Min/);
+      if (first === 'Abgleich') { await online(); await until('Mamas Eintrag fehlt', async () => (await B.store()).entries[0].end === (await A.store()).entries[0].end); }
+      await drop('#edit-delete');
+      assert.equal(await B.txt('#toast-text'), first === 'Abgleich' ? CHANGED : 'Gelöscht');
+      if (first === 'Löschen') await online();
+      await settled(n);
+    }
+    // … oder schließt das Fenster einfach: Dann steht da nicht die falsche Dauer
+    await stale(4 * HOUR);
+    await online();
+    await until('Mamas Eintrag fehlt', async () => (await B.store()).entries[0].end === (await A.store()).entries[0].end);
+    await B.tap('#edit-cancel');
+    assert.equal(await B.txt('#toast-text'), CHANGED);
+    await settled(5);
+  } finally { await closeTab(B); }
+});
+
 test('Familie: Eintrag inzwischen woanders gelöscht oder beendet – die Meldung sagt genau das', async () => {
   const f = newFamily();
   await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T12:05:00', '2026-12-19T12:30:00', 'L'), entry('e2', '2026-12-19T09:05:00', '2026-12-19T09:30:00', 'L')], [diaper('d1', '2026-12-19T12:00:00', 'N')], { bottles: [bottle('b1', '2026-12-19T13:00:00', 60)] }));
@@ -2600,7 +2862,7 @@ test('Familie: „Nicht mitnehmen“ sagt vorher, was passiert, und lässt sich 
   await join(A, f.code, 'Mama');
   const B = await phone(OMA);
   try {
-    await B.js(`localStorage.setItem(${JSON.stringify(KEY)}, ${JSON.stringify(JSON.stringify(state([entry('p1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')], [diaper('p2', '2026-12-19T09:00:00', 'N')])))});`);
+    await B.js(`localStorage.setItem(${JSON.stringify(KEY)}, ${JSON.stringify(JSON.stringify(state([entry('p1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')], [diaper('p2', '2026-12-19T09:00:00', 'N')], { running: { start: ts('2026-12-19T14:50:00'), side: 'L' } })))});`);
     await B.reload();
     await B.tap('#btn-settings');
     assert.equal(await B.shown('#btn-old'), false, 'ohne Anlass kein zusätzlicher Knopf');
@@ -2614,27 +2876,28 @@ test('Familie: „Nicht mitnehmen“ sagt vorher, was passiert, und lässt sich 
     await until('verbindet nicht', async () => (await B.all('.row')).length === 1);
     await sleep(700);
     await B.tap('#btn-settings');
-    assert.equal(await B.txt('#btn-old'), 'Frühere Einträge dazuholen (2)');
+    assert.equal((await B.store()).running, null);
+    assert.equal(await B.txt('#btn-old'), 'Frühere Einträge dazuholen (3)', 'auch die Stillzeit, die gerade lief');
     await B.tap('#btn-old');
     assert.equal(await B.txt('#btn-old'), 'Wirklich dazuholen?');
     assert.equal((await B.store()).entries.length, 1, 'erst der zweite Tipp zählt');
     await sleep(650);
     await B.tap('#btn-old');
-    assert.equal(await B.txt('#import-status'), '2 Einträge sind wieder da.');
+    assert.equal(await B.txt('#import-status'), '3 Einträge sind wieder da.');
     assert.equal(await B.shown('#btn-old'), false);
     let s = await B.store();
-    assert.deepEqual([s.entries.map((e) => e.id), s.diapers.map((d) => d.id)], [['p1', 'm1'], ['p2']]);
+    assert.deepEqual([s.entries.map((e) => hhmm(e.start) + '–' + hhmm(e.end)), s.diapers.map((d) => d.id)], [['14:50–15:00', '14:05–14:30', '10:05–10:30'], ['p2']]);
     assert.equal(await B.js(`return Object.keys(localStorage).some((k) => k.includes('.allein.'));`), false, 'die Kopie hat ihren Dienst getan');
     await B.tap('#set-close');
     await handOver(B, A);
-    await until('kommt nicht bei Mama an', async () => (await A.store()).entries.length === 2);
+    await until('kommt nicht bei Mama an', async () => (await A.store()).entries.length === 3);
     assert.deepEqual([A.problems, B.problems], [[], []]);
   } finally { await closeTab(B); }
 });
 
 test('Familie: zwei Tagebücher auf einem Handy (zwei Enkel) – die Einträge des einen werden im anderen nie angeboten', async () => {
   const one = newFamily(), two = newFamily();
-  await A.fresh('2026-12-19T15:00:00', state([entry('a1', '2026-12-19T10:05:00', '2026-12-19T10:30:00', 'R')]));
+  await A.fresh('2026-12-19T15:00:00', state([entry('a1', '2026-12-19T10:05:00', '2026-12-19T10:30:00', 'R'), entry('a2', '2026-12-19T09:05:00', '2026-12-19T09:30:00', 'R'), entry('a3', '2026-12-19T08:05:00', '2026-12-19T08:30:00', 'R')]));
   await join(A, one.code, 'Oma');
   await until('noch nicht abgeglichen', async () => (await A.store('stillen.familie.v1')).familie !== '');
   const leave = async () => { await A.tap('#btn-settings'); await A.tap('#btn-leave'); await sleep(650); await A.tap('#btn-leave'); await sleep(700); };
@@ -2643,6 +2906,10 @@ test('Familie: zwei Tagebücher auf einem Handy (zwei Enkel) – die Einträge d
   await A.tap('#btn-diaper');
   await A.tap('#kind-N');
   assert.equal((await A.store()).diapers.length, 1);
+  await sleep(700);
+  await A.tap('.row[data-id="a1"]'); await A.fill('#edit-end', '10:45'); await A.tap('#edit-save');
+  await A.tap('.row[data-id="a3"]'); await A.tap('#edit-delete'); await sleep(650); await A.tap('#edit-delete');
+  await A.tap('#btn-main');   // und gerade läuft die Uhr
   const openJoin = async () => { await sleep(700); await A.tap('#btn-settings'); await A.tap('#btn-join'); };
   const joined = (code) => until('verbindet nicht', async () => (await A.store('stillen.familie.v1')).code === code.replace(/-/g, '') && (await A.store('stillen.familie.v1')).familie !== '');
   const keep = async () => [await A.shown('#join-keep'), await A.pressed('#keep-yes'), await A.txt('#join-keep-note'), await A.txt('#join-note')];
@@ -2674,6 +2941,15 @@ test('Familie: zwei Tagebücher auf einem Handy (zwei Enkel) – die Einträge d
   assert.equal(await A.shown('#btn-old'), false, 'im Tagebuch des anderen Kindes');
   await A.tap('#set-close');
   await sleep(700);
+  // Mama löscht inzwischen im ersten Tagebuch etwas
+  const B = await phone(OMA);
+  try {
+    await join(B, one.code, 'Mama');
+    await until('noch nicht abgeglichen', async () => (await B.store()).entries.length === 3);
+    await B.tap('.row[data-id="a2"]'); await B.tap('#edit-delete'); await sleep(650); await B.tap('#edit-delete');
+    await until('nicht abgeglichen', () => B.js(`return !Object.keys(JSON.parse(localStorage.getItem('stillen.familie.v1')).weg).length;`));
+  } finally { await closeTab(B); }
+  await A.send('Page.bringToFront');
   await leave();
   await openJoin();
   await A.fill('#join-code', one.code);
@@ -2681,17 +2957,119 @@ test('Familie: zwei Tagebücher auf einem Handy (zwei Enkel) – die Einträge d
   assert.equal(await A.shown('#join-keep'), false, 'hier steht gerade nichts');
   await A.tap('#join-save');
   await joined(one.code);
-  await until('Eintrag vom Server fehlt', async () => (await A.store()).entries.length === 1);
-  assert.equal((await A.store()).diapers.length, 0);
+  // Zurück im ersten Tagebuch ist alles wieder da, auch was nur auf diesem Handy stand: die Windel, das korrigierte Ende, das
+  // Löschen und die Zeit, die gerade lief. Was Mama inzwischen gelöscht hat, bleibt weg.
+  const there = async () => { s = await A.store(); return JSON.stringify([s.entries.map((e) => hhmm(e.start) + '–' + hhmm(e.end)), s.diapers.length, s.running]); };
+  await until('nicht wie vorher', async () => (await there()) === JSON.stringify([['15:00–15:00', '10:05–10:45'], 1, null]));
+  await until('noch nicht abgeglichen', () => A.js(`const f = JSON.parse(localStorage.getItem('stillen.familie.v1')); return !Object.keys(f.zeit).length && !Object.keys(f.weg).length && !Object.keys(f.uhr).length;`));
   await sleep(700);
   await A.tap('#btn-settings');
-  assert.equal(await A.txt('#btn-old'), 'Früheren Eintrag dazuholen');
-  await A.tap('#btn-old');
-  await sleep(650);
-  await A.tap('#btn-old');
-  assert.equal(await A.txt('#import-status'), '1 Eintrag ist wieder da.');
-  assert.equal((await A.store()).diapers.length, 1);
+  assert.equal(await A.shown('#btn-old'), false, 'nichts mehr dazuzuholen');
   await A.tap('#set-close');
+  assert.equal(await A.js(`return Object.keys(localStorage).some((k) => k.includes('.allein.'));`), false, 'es bleibt keine Kopie liegen');
+  // und bei Mama kommt es genauso an
+  const C = await phone(OMA);
+  try {
+    await join(C, one.code, 'Mama');
+    await until('kommt nicht an', async () => { const x = await C.store(); return JSON.stringify([x.entries.map((e) => hhmm(e.start) + '–' + hhmm(e.end)), x.diapers.length]) === JSON.stringify([['15:00–15:00', '10:05–10:45'], 1]); });
+  } finally { await closeTab(C); }
+});
+
+test('Familie: Speicher voll beim Wechsel in ein anderes Tagebuch – es bleibt alles, wie es war; mit etwas mehr Platz klappt es', async () => {
+  const one = newFamily(), two = newFamily();
+  await A.fresh('2026-12-19T15:00:00', state([entry('a1', '2026-12-19T10:05:00', '2026-12-19T10:30:00', 'R'), entry('a2', '2026-12-19T09:05:00', '2026-12-19T09:30:00', 'R')], [diaper('a3', '2026-12-19T09:35:00', 'NS')]));
+  await join(A, one.code, 'Oma');
+  const synced = (f) => until('noch nicht abgeglichen', async () => { const st = await A.store('stillen.familie.v1'); return st.code === f.code.replace(/-/g, '') && st.familie !== '' && !Object.keys(st.zeit).length; });
+  await synced(one);
+  const all = () => A.js(`return JSON.stringify(Object.keys(localStorage).sort().map((k) => [k, localStorage.getItem(k)]));`);
+  // So voll wie nötig: Der Speicher nimmt nur noch „limit“ Zeichen an
+  const limit = (n) => A.js(`
+    window.__limit = ${n};
+    if (!window.__quota) {
+      window.__quota = true;
+      const real = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k, v) {
+        let n = k.length + v.length;
+        for (let i = 0; i < this.length; i++) { const x = this.key(i); if (x !== k) n += x.length + this.getItem(x).length; }
+        if (this === localStorage && n > window.__limit) throw new DOMException('voll', 'QuotaExceededError');
+        return real.call(this, k, v);
+      };
+    }`);
+  // Trennen, dann in das andere Tagebuch: immer etwas mehr Platz, bis es klappt
+  const change = async (to) => {
+    await A.tap('#btn-settings'); await A.tap('#btn-leave'); await sleep(650); await A.tap('#btn-leave'); await sleep(700);
+    await A.tap('#btn-settings'); await A.tap('#btn-join');
+    await A.fill('#join-code', to.code);
+    await A.tap('#join-form [data-name="Oma"]');
+    await A.tap('#join-save');
+    await until('fragt nicht nach', async () => /anderes Tagebuch/.test(await A.txt('#join-note')));
+    const before = await all(), shown = await A.all('.row');
+    let size = JSON.parse(before).reduce((n, [k, v]) => n + k.length + v.length, 0), failed = 0;
+    for (;; size += 45) {
+      await limit(size);
+      await A.js(`document.getElementById('join-note').textContent = '';`);
+      await A.tap('#join-save');
+      const end = await until('kein Ergebnis', async () => (await A.openDialog()) === '' ? 'da' : await A.txt('#join-note'));
+      if (end === 'da') break;
+      assert.equal(end, 'Der Speicher ist voll. Bitte auf dem Handy etwas Platz schaffen.');
+      assert.equal(await all(), before, 'nach ' + ++failed + ' Versuchen');
+      assert.deepEqual(await A.all('.row'), shown);
+    }
+    await limit(5e6);
+    assert.ok(failed > 5, 'nur ' + failed + ' Mal voll');
+    await synced(to);
+    await sleep(700);
+  };
+  await change(two);
+  assert.equal((await A.all('.row')).length, 0);
+  await A.tap('#btn-bottle'); await A.fill('#bottle-ml', '70'); await A.tap('#bottle-save');
+  await synced(two);
+  await sleep(700);
+  await change(one);   // hier muss am meisten zugleich Platz haben: die neue Kopie und das Zurückgeholte
+  const s = await A.store();
+  assert.deepEqual([s.entries.map((e) => e.id), s.diapers.map((d) => d.id), s.bottles.length], [['a1', 'a2'], ['a3'], 0]);
+  assert.equal(await A.js(`return Object.keys(localStorage).filter((k) => k.includes('.allein.')).length;`), 1, 'nur noch die Kopie des anderen');
+  await change(two);
+  assert.deepEqual((await A.store()).bottles.map((b) => b.ml), [70]);
+  await A.reload();   // ohne die nachgestellte Grenze weiter
+});
+
+test('Familie: Wer sich getrennt hat und den Einladungs-Link noch einmal öffnet, wird wieder gefragt; gleich nach dem Tippen gesperrt geht es noch hinaus', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00');
+  const go = async (url) => { await A.js('window.__alt = true;'); await A.send('Page.navigate', { url: 'about:blank' }); await A.goto(url); };
+  await go(BASE + '#mitmachen=' + f.code);
+  assert.equal(await A.openDialog(), 'dlg-join');
+  await sleep(660);
+  await A.tap('#join-form [data-name="Papa"]');
+  await A.tap('#join-save');
+  await until('verbindet nicht', async () => (await A.txt('#family-line')) === 'Gemeinsames Tagebuch · Papa');
+  await go(BASE + '#mitmachen=' + f.code);
+  assert.equal(await A.openDialog(), '', 'schon verbunden: keine Frage');
+  // Tippen und sofort sperren: Sonst käme es erst beim nächsten Öffnen bei den anderen an
+  await sleep(700);
+  const sent = await A.js(`
+    const real = window.fetch; let n = 0;
+    window.fetch = (...a) => { n++; return real(...a); };
+    await new Promise((r) => setTimeout(r, 400)); n = 0;
+    document.getElementById('btn-main').click();
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise((r) => setTimeout(r, 90));
+    delete document.hidden; window.fetch = real;
+    return n;`);
+  assert.equal(sent, 1);
+  await sleep(700);
+  await A.tap('#btn-settings');
+  await A.tap('#btn-leave'); await sleep(650); await A.tap('#btn-leave');
+  await sleep(700);
+  await go(BASE);
+  assert.equal(await A.openDialog(), '', 'ohne Link keine Frage');
+  await go(BASE + '#mitmachen=' + f.code);
+  assert.equal(await A.openDialog(), 'dlg-join', 'der Link wurde ja gerade geöffnet');
+  assert.equal(await A.val('#join-code'), f.code);
+  await A.tap('#join-cancel');
+  await go(BASE);
 });
 
 test('Familie: Im Browser verbunden, dann aufs Symbol: Die neue App bekommt den Familien-Code mit', async () => {
@@ -2744,7 +3122,59 @@ test('Familie: Im Browser verbunden, dann aufs Symbol: Die neue App bekommt den 
     await B.js('localStorage.clear(); sessionStorage.clear();');
     await go(OMA + 'mitmachen.html#' + f.code);
     assert.deepEqual([await B.openDialog(), await B.val('#join-code')], ['dlg-join', f.code]);
+    await sleep(650);
+    await B.tap('#join-form [data-name="Oma"]');
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.txt('#family-line')) === 'Gemeinsames Tagebuch · Oma');
+    // später gibt es einen neuen Code: Das Fenster schlägt nicht noch einmal den alten vor, den das Symbol bei jedem Start mitbringt
+    await go(OMA + 'mitmachen.html#' + f.code);
+    assert.equal(await B.openDialog(), '');
+    const n = serverCommand('codes-neu', f.nr);
+    await nudge(B);
+    await until('merkt es nicht', async () => /gilt nicht mehr/.test(await B.txt('#family-line')));
+    await sleep(650);
+    await B.tap('#btn-settings');
+    await B.tap('#btn-join');
+    assert.deepEqual([await B.openDialog(), await B.val('#join-code'), await B.val('#join-name')], ['dlg-join', '', 'Oma']);
+    await B.fill('#join-code', n.code);
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.txt('#family-line')) === 'Gemeinsames Tagebuch · Oma');
+    // beim nächsten Start bringt das Symbol wieder den alten mit: Gefragt wird nicht mehr
+    await go(OMA + 'mitmachen.html#' + f.code);
+    assert.deepEqual([await B.openDialog(), await B.shown('#install'), await B.txt('#family-line')], ['', false, 'Gemeinsames Tagebuch · Oma']);
     await B.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    assert.deepEqual(B.problems.filter((p) => !/status of 401/.test(p)), []);   // 401 = der alte Code, wie gewollt
+  } finally { await closeTab(B); }
+});
+
+test('Familie: Andere Einladung bei offener Seite – am iPhone gilt die neue, nicht weiter die alte', async () => {
+  const one = newFamily(), two = newFamily(), B = await Tab.open();
+  const go = async (url) => { await B.js('window.__alt = true;').catch(() => {}); await B.send('Page.navigate', { url: 'about:blank' }); await B.send('Page.navigate', { url }); await sleep(250); await B.ready(); };
+  // Safari nimmt die offene Seite und ändert nur, was hinter # steht
+  const tapLink = async (code) => { await B.js(`window.__alt = true; location.hash = '#${code}';`); await sleep(250); await B.ready(); };
+  try {
+    await B.send('Emulation.setUserAgentOverride', { userAgent: HANDYS['iPhone, Safari 27'][1], platform: 'iPhone' });
+    await go(OMA);
+    await B.js('localStorage.clear(); sessionStorage.clear();');
+    await go(OMA + 'mitmachen.html#' + one.code);
+    assert.equal(await B.txt('#install-title'), 'Du bist eingeladen');
+    await tapLink(two.code);
+    assert.equal(await B.txt('#install-title'), 'Du bist eingeladen');
+    await B.tap('#install-continue');
+    await until('Verbinden öffnet nicht', async () => (await B.openDialog()) === 'dlg-join');
+    assert.equal(await B.val('#join-code'), two.code);
+    await sleep(650);
+    await B.tap('#join-form [data-name="Oma"]');
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.txt('#family-line')) === 'Gemeinsames Tagebuch · Oma');
+    // Schon verbunden, und ein Fenster ist offen: Die andere Einladung kommt trotzdem nach vorn
+    await sleep(650);
+    await B.tap('#btn-settings');
+    await tapLink(one.code);
+    assert.deepEqual([await B.shown('#install'), await B.txt('#install-title'), await B.openDialog()], [true, 'Du bist eingeladen', '']);
+    // Die Einladung, mit der man schon verbunden ist: einfach die App
+    await tapLink(two.code);
+    assert.deepEqual([await B.shown('#install'), await B.openDialog(), await B.txt('#who-now')], [false, '', 'Oma']);
     assert.deepEqual(B.problems, []);
   } finally { await closeTab(B); }
 });
@@ -2939,7 +3369,7 @@ test('Anleitung: je Handy und Browser die passenden Schritte mit Bildern, nichts
       assert.equal(await T.shown('#install-code'), /iPhone, (Chrome|Firefox)|iPad/.test(name), name);
       for (const scheme of ['light', 'dark']) {
         await T.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
-        for (const [w, h] of [[320, 568], [375, 667], [390, 844], [430, 932], [667, 375], [820, 1180]]) {
+        for (const [w, h] of [[320, 568], [375, 667], [390, 844], [430, 932], [667, 375], [820, 1180], ...(android ? GROSS : [])]) {
           await T.viewport(w, h);
           for (const m of await T.js(LOOK)) found.push(`${name}, ${scheme}, ${w}×${h}: ${m}`);
         }
@@ -3174,7 +3604,7 @@ test('Auswertung aus der App heraus: Zahlen, Tage, Zeitraum', async () => {
     await A.tap('.range [data-days="30"]');
     assert.equal((await A.all('.d-row')).length, 20, 'nur bis zum ersten Eintrag zurück');
     assert.equal(await A.pressed('.range [data-days="30"]'), true);
-    assert.match(await A.txt('#mean'), /^Im Schnitt pro Tag: /);
+    assert.equal(await A.shown('#mean'), false, 'gestern angefangen, davor nur ein einzelner alter Eintrag: noch kein ganzer Tag');
     assert.equal(await A.txt('#list-title'), 'Gestern im Einzelnen', 'der gewählte Tag bleibt');
     assert.deepEqual(A.problems, []);
     // offline und zurück in die App
@@ -3420,6 +3850,15 @@ test('Auswertung: viele Windeln, lange Namen, Stillen über Mitternacht', async 
       assert.equal(await A.txt('#tiles .tile:nth-child(3) .t-value'), text);
       assert.equal(await A.js(`return document.querySelectorAll('.meter .on').length;`), Math.min(n, 6));
     }
+    // Der Schnitt: Tage ohne Einträge zählen nicht mit, und es heißt „1 nasse Windel“
+    const feeds = ['14', '15', '16', '17', '18', '19'].flatMap((d) => ['02', '08', '13'].map((h) => entry(d + h, `2026-12-${d}T${h}:00:00`, `2026-12-${d}T${h}:20:00`)));
+    await open('2026-12-19T15:00:00', state([...feeds, entry('probe', '2026-11-25T10:00:00', '2026-11-25T10:05:00')], ['15', '16', '17', '18'].map((d) => diaper('n' + d, `2026-12-${d}T09:00:00`, 'N'))));
+    for (const days of [7, 14, 30]) {
+      await A.js(`document.querySelector('.range [data-days="${days}"]').click();`);
+      assert.equal(await A.txt('#mean'), 'Im Schnitt pro Tag: 3 Mal gestillt, 1 nasse Windel.', days + ' Tage');
+    }
+    await open('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T12:05:00', '2026-12-19T12:30:00', 'L'), entry('probe', '2026-12-01T10:00:00', '2026-12-01T10:05:00')]));
+    assert.equal(await A.shown('#mean'), false, 'noch kein ganzer Tag');
     // 23:50 bis 0:12, angesehen um 0:20
     await open('2026-12-19T00:20:00', state([entry('e1', '2026-12-18T23:50:00', '2026-12-19T00:12:00', 'L')]));
     assert.equal(await A.txt('#list'), 'Das Stillen über Mitternacht zählt zum Tag davor.');
@@ -3508,7 +3947,17 @@ test('Auswertung: ein anderer QR-Code bei offener Seite zeigt das andere Tagebuc
     await until('zeigt das zweite nicht', async () => /120 ml$/.test((await V.all('.now dd'))[1] || ''));
     assert.equal(await V.txt('#tiles .tile:nth-child(2) .t-value'), '120ml', 'nichts vom ersten mitgezählt');
     assert.deepEqual(V.problems, []);
-  } finally { await closeTab(V); }
+    // Ohne Netz: Das bisherige Tagebuch bleibt nicht stehen. Kommt das Netz wieder, erscheint das neue von selbst.
+    await offline(V, true);
+    await V.js(`location.hash = '#${one.read}';`);
+    await until('sagt nichts', async () => V.shown('#error-bar'));
+    assert.deepEqual([await V.shown('#main'), await V.shown('#loading'), await V.txt('#error-bar')],
+      [false, false, 'Keine Verbindung. Sobald das Internet wieder da ist, erscheint hier die Auswertung.']);
+    await offline(V, false);
+    await V.js(`window.dispatchEvent(new Event('online'));`);
+    await until('kommt nicht von selbst', async () => (await V.shown('#main')) && /60 ml$/.test((await V.all('.now dd'))[1] || ''));
+    assert.equal(await V.shown('#error-bar'), false);
+  } finally { await offline(V, false).catch(() => {}); await closeTab(V); }
 });
 
 test('Auswertung auf allen Bildschirmgrößen, hell und dunkel: nichts abgeschnitten, gut lesbar', async () => {
@@ -3532,7 +3981,7 @@ test('Auswertung auf allen Bildschirmgrößen, hell und dunkel: nichts abgeschni
     for (const el of document.querySelectorAll('.ev')) {
       const t = el.querySelector('.e-time').getBoundingClientRect(), x = el.querySelector('.e-text').getBoundingClientRect();
       const range = document.createRange(); range.selectNodeContents(el.querySelector('.e-time'));
-      if (range.getBoundingClientRect().right > x.left - 2) out.push('Uhrzeit stößt an den Text: ' + name(el));
+      if (x.top < t.bottom - 2 && range.getBoundingClientRect().right > x.left - 2) out.push('Uhrzeit stößt an den Text: ' + name(el));
       if (t.height > 30) out.push('Uhrzeit umgebrochen: ' + name(el));
     }
     for (const el of document.querySelectorAll('button, a')) { if (!vis(el)) continue; const r = el.getBoundingClientRect(); if (r.height < 44 || r.width < 44) out.push('Tippfläche zu klein: ' + name(el)); }
@@ -3552,7 +4001,7 @@ test('Auswertung auf allen Bildschirmgrößen, hell und dunkel: nichts abgeschni
         window.__alt = true; location.href = 'auswertung.html';`);
       await sleep(200);
       await statsReady(A);
-      for (const [w, h, label, insets] of [...SIZES, [820, 1180, 'iPad', {}], [1440, 900, 'Computer', {}]]) {
+      for (const [w, h, label, insets] of [...SIZES, ...GROSS, [820, 1180, 'iPad', {}], [1440, 900, 'Computer', {}]]) {
         await A.viewport(w, h, insets);
         await A.js(`document.querySelector('.range [data-days="${w % 20 ? 7 : 30}"]').click();`);
         await sleep(40);
@@ -4047,7 +4496,7 @@ async function waitFor(url, what) {
 }
 
 // Verteilt die Tests so, dass alle Teile etwa gleich lange brauchen. Grobe Dauer in Sekunden, wo sie über 10 liegt:
-const DAUER = { 'iPhone: Überschriften': 18, 'Auswertung: Tag': 12, 'Auswertung in': 11, 'Tipp neben': 15, 'Lange Sitzung': 10, 'Anleitung: je': 20, 'Anleitung an': 9, 'Anleitung auf': 8, 'Familie: Einladung': 9, 'Familie': 20, 'Auswertung über': 16, 'Auswertung': 6, 'Doppeltipps': 42, 'Lesbarkeit': 38, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 32, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
+const DAUER = { 'iPhone: Überschriften': 18, 'Auswertung: Tag': 12, 'Auswertung in': 11, 'Tipp neben': 15, 'Lange Sitzung': 10, 'Anleitung: je': 20, 'Anleitung an': 9, 'Anleitung auf': 8, 'Familie: Einladung': 9, 'Familie: Eintrag inzwischen woanders geändert': 44, 'Familie: zwei': 38, 'Familie: Speicher voll': 25, 'Familie': 20, 'Auswertung über': 16, 'Auswertung': 6, 'Doppeltipps': 42, 'Lesbarkeit': 38, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 32, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
 function teil(list) {
   const cost = (t) => { const k = Object.keys(DAUER).find((n) => t.name.startsWith(n)); return k ? DAUER[k] : 6; };
   const parts = Array.from({ length: TEIL[1] }, () => ({ sum: 0, set: new Set() }));
@@ -4063,6 +4512,11 @@ async function main() {
   if (!fs.existsSync(CHROME)) {
     console.error('Google Chrome fehlt – ohne ihn lässt sich die App nicht prüfen.');
     process.exit(1);
+  }
+  // Läuft auf einem Anschluss schon etwas (zum Beispiel ein anderer Testlauf), spräche der Test mit dem falschen Programm
+  for (const port of [WEB_PORT, CDP_PORT, API_PORT]) {
+    const used = await new Promise((r) => { const c = net.connect(port, '127.0.0.1', () => { c.destroy(); r(true); }).on('error', () => r(false)); });
+    if (used) { console.error(`Anschluss ${port} ist schon belegt – so lässt sich nichts prüfen.`); process.exit(1); }
   }
   site = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-seite-'));
   fs.cpSync(path.join(ROOT, 'docs'), site, { recursive: true });

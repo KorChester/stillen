@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.5-895e0520';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.6-64fac88b';   // setzt werkzeuge/version.mjs
 
   // Stand 2: zusätzlich Windeln („diapers“). Stand 3: zusätzlich Pre-Milch („bottles“, mit Milliliter).
   // Eine ältere App-Fassung schreibt in einen neueren Stand nicht mehr (Schutz „too-new“),
@@ -689,6 +689,7 @@
   //  - Das Ende ist sonst der erste Zeitpunkt ab dem Beginn, an dem die Uhr die Ende-Zeit zeigt (also auch über Mitternacht).
   //  - form.end === null: nur der Beginn (laufende Uhr).
   // Ergebnis: { start, end, nextDay, date } – „date“ ist der Tag des Beginns für das Datumsfeld.
+  // Sonst { error }, dazu „needsEnd“, wenn nur das Ende nicht zum Beginn passt.
   function buildTimes(form, original, now) {
     var day = parseDate(form.date);
     if (!day) return { error: 'Bitte ein Datum wählen.' };
@@ -740,10 +741,10 @@
     // Ginge nur über Mitternacht auf und wäre dann viel zu lang: Da liegt das Ende vor dem Beginn. (Lief die Uhr wirklich
     // über Nacht, stimmt die lange Dauer, und genau die steht dann da.)
     var overnight = hasEnd && dateValue(original.end) !== dateValue(original.start);
-    if (!overnight && end - start > MAX_MANUAL && dateValue(end) !== dateValue(start)) return { error: 'Das Ende liegt vor dem Beginn.' };
+    if (!overnight && end - start > MAX_MANUAL && dateValue(end) !== dateValue(start)) return { error: 'Das Ende liegt vor dem Beginn.', needsEnd: true };
     if (Math.floor(end / MIN) * MIN > now) return { error: 'Das Ende liegt in der Zukunft.' };
     if (end - start > MAX_MANUAL) {
-      return { error: 'Das wären ' + durText(minutesBetween(start, end)) + '. Bitte die Zeiten prüfen.' };
+      return { error: 'Das wären ' + durText(minutesBetween(start, end)) + '. Bitte die Zeiten prüfen.', needsEnd: true };
     }
     out.end = end;
     out.nextDay = dateValue(end) !== dateValue(start);
@@ -837,7 +838,8 @@
   //  diapers, wet, stool
   //  bars             Stillzeiten als Abschnitte des Tages { from, to } in Minuten (über Mitternacht geteilt)
   //  events           alles der Reihe nach, das Neueste zuerst: { id, art, at, end, x }
-  //  full             ganzer Tag (nicht heute und nicht der Tag, an dem das Tagebuch beginnt)
+  //  full             ganzer Tag: nicht heute, und auch am Tag davor und danach steht etwas. Sonst hat an dem Tag jemand mit dem
+  //                   Tagebuch erst angefangen, aufgehört oder nur einen Eintrag mit falschem Datum gemacht.
   function dayStats(db, now, count) {
     var n = db.entries.length, w = db.diapers.length, p = db.bottles.length;
     var first = Math.min(n ? db.entries[n - 1].start : now, w ? db.diapers[w - 1].time : now, p ? db.bottles[p - 1].time : now, now);
@@ -847,14 +849,15 @@
       var ts = new Date(t.y, t.mo, t.d - i).getTime();
       var day = {
         key: dateValue(ts), start: ts, label: dayLabel(ts, now), feeds: 0, minutes: 0, gap: null, bottles: 0, ml: 0,
-        diapers: 0, wet: 0, stool: 0, bars: [], events: [], full: i > 0 && i < span - 1
+        diapers: 0, wet: 0, stool: 0, bars: [], events: [], full: false
       };
       days.push(day);
       map[day.key] = day;
     }
-    var gaps = Object.create(null);
+    var gaps = Object.create(null), used = Object.create(null);   // used = Tage, an denen etwas eingetragen ist
+    function dayFor(ts) { var key = dateValue(ts); used[key] = true; return map[key]; }
     db.entries.forEach(function (e, k) {
-      var d = map[dateValue(e.start)], from = minuteOfDay(e.start), to = minuteOfDay(e.end);
+      var d = dayFor(e.start), from = minuteOfDay(e.start), to = minuteOfDay(e.end);
       var over = dateValue(e.end) !== dateValue(e.start);
       if (d) {
         d.feeds++;
@@ -868,21 +871,23 @@
       if (over && map[dateValue(e.end)] && to > 0) map[dateValue(e.end)].bars.push({ from: 0, to: to });
     });
     db.bottles.forEach(function (b) {
-      var d = map[dateValue(b.time)];
+      var d = dayFor(b.time);
       if (!d) return;
       d.bottles++;
       d.ml += b.ml;
       d.events.push({ id: b.id, art: 'P', at: b.time, end: null, x: b });
     });
     db.diapers.forEach(function (x) {
-      var d = map[dateValue(x.time)];
+      var d = dayFor(x.time);
       if (!d) return;
       d.diapers++;
       if (x.kind.indexOf('N') >= 0) d.wet++;
       if (x.kind.indexOf('S') >= 0) d.stool++;
       d.events.push({ id: x.id, art: 'W', at: x.time, end: null, x: x });
     });
-    days.forEach(function (d) {
+    days.forEach(function (d, i) {
+      var before = dateValue(new Date(t.y, t.mo, t.d - i - 1).getTime());
+      d.full = i > 0 && !!used[d.key] && !!used[before] && (i === 1 || !!used[days[i - 1].key]);
       var g = gaps[d.key];
       if (g) d.gap = Math.round(g.reduce(function (a, b) { return a + b; }, 0) / g.length);
       d.events.sort(function (a, b) { return b.at - a.at || (a.id < b.id ? -1 : 1); });

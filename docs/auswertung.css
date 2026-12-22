@@ -1,6 +1,6 @@
 /* Stillen – Auswertungsseite. Grundfarben und Schrift kommen aus app.css. */
 :root {
-  --fassung-auswertung: "1.3.5-895e0520";
+  --fassung-auswertung: "1.3.6-64fac88b";
   /* geprüft auf Unterscheidbarkeit, auch bei Farbenblindheit; Form und Zeile unterscheiden zusätzlich */
   --feed: #b5533d;
   --pre: #257de0;
@@ -133,6 +133,23 @@ tbody th { font-weight: 600; }
   th:last-child, td:last-child { padding-right: 10px; }
   thead th { font-size: 11px; }
   .tile { padding: 12px 12px; }
+}
+/* große Schrift am Handy, siehe app.css */
+@media (max-width: 319px) {
+  .ticks span:nth-child(4) { display: none; }   /* sonst steht „18“ in „24 Uhr“ */
+  .tile .t-value { font-size: 26px; }
+  th, td { font-size: 12px; }
+  th:first-child, td:first-child { padding-left: 6px; }
+  th:last-child, td:last-child { padding-right: 6px; }
+  thead th { font-size: 10px; }
+}
+@media (max-width: 274px) {
+  .tiles { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+  .ev { grid-template-columns: 16px minmax(0, 1fr); }
+  .ev .e-text, .ev .e-by { grid-column: 2; }
+  /* Alle Spalten auf einen Blick: Die Seite ist schon vergrößert, die Zahlen bleiben also trotzdem groß */
+  th, td { padding-left: 0.4vw; padding-right: 0.4vw; font-size: 4.1vw; }
+  thead th { font-size: 3.4vw; }
 }
 @media print {
   .range, .hint-line, .back, .foot { display: none; }

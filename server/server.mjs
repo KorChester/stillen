@@ -111,6 +111,8 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
     byCode: db.prepare('SELECT nr, name, namen, schreiben = ? AS darf FROM familie WHERE schreiben = ? OR lesen = ?'),
     addFamily: db.prepare('INSERT INTO familie (name, schreiben, lesen, erstellt) VALUES (?, ?, ?, ?)'),
     names: db.prepare('SELECT namen FROM familie WHERE nr = ?'),
+    version: db.prepare('SELECT daten, weg FROM verlauf WHERE nr = ? AND familie = ? AND id = ?'),
+    had: db.prepare('SELECT 1 FROM verlauf WHERE familie = ? AND id = ? AND daten = ? LIMIT 1'),
     setNames: db.prepare('UPDATE familie SET namen = ? WHERE nr = ?'),
     newCodes: db.prepare('UPDATE familie SET schreiben = ?, lesen = ? WHERE nr = ?'),
     families: db.prepare('SELECT f.nr, f.name, f.namen, f.erstellt, (SELECT count(*) FROM eintrag e WHERE e.familie = f.nr AND e.weg = 0) AS eintraege FROM familie f ORDER BY f.nr'),
@@ -174,14 +176,20 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
 
   const ended = (family, id) => { const t = q.timer.get(family, id); return !!t && !!t.beendet; };
 
-  // Einen Eintrag übernehmen. false = unbrauchbar
-  function apply(family, c, sender, now) {
+  // Die Fassung des Eintrags, die das Handy zuletzt vom Server hatte
+  const seen = (family, c) => (Number.isInteger(c.basis) && c.basis > 0 ? q.version.get(c.basis, family, c.id) : undefined);
+
+  // Einen Eintrag übernehmen (ends: wann das Handy welche Uhr beendet hat). false = unbrauchbar
+  function apply(family, c, sender, now, ends) {
     if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !ID_RE.test(c.id) || c.id === RUNNING) return false;
     // Wer hat es eingetragen? Auf einem Handy können mehrere eintragen, auch ohne Netz nacheinander.
     const who = { name: cleanName(c.von) || sender.name, handy: sender.handy };
     const old = q.get.get(family, c.id), at = timeOf(c.zeit, now);
     if (c.weg) {
       if (old && (old.weg ? at <= old.zeit : !wins(old, c, who, at))) return true;   // schon gelöscht: das spätere Löschen zählt
+      // Gelöscht wird nur, was man gesehen hat: Steht hier inzwischen etwas anderes von einem anderen Handy, als das löschende kannte
+      // (basis; -1 = aus einer anderen Datenbank), bleibt es stehen. Das kann eine Änderung sein oder, bei „uhr-…“, dessen „Fertig“.
+      if (old && !old.weg && old.handy !== who.handy && old.nr !== c.basis && !(c.basis < 0) && seen(family, c)?.daten !== old.daten) return true;
       // Auch Unbekanntes als gelöscht vermerken: Nach dem Zurückholen einer Sicherung könnte es ein anderes Handy noch haben
       if (old) write(family, c.id, old.art, old.daten, 1, old.von, who, at, old.wann, now);
       else write(family, c.id, '', 'null', 1, who.name, who, at, 0, now);
@@ -192,8 +200,19 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
     if (!n) return false;
     const json = JSON.stringify(n.data);
     if (old && !old.weg && old.daten === json) return true;
-    // Tippt jemand auf „Fertig“, ohne zu wissen, dass ein anderer diese Uhr schon beendet hat, bleibt es beim ersten Mal
-    if (old && !c.basis && old.handy !== who.handy && c.id.startsWith('uhr-') && ended(family, c.id.slice(4))) return true;
+    // Tippen zwei auf „Fertig“, ohne voneinander zu wissen, gilt, wer zuerst getippt hat – auch wenn das ohne Netz war und erst
+    // später ankommt, und egal, was der andere mit seinem Eintrag gemacht hat. Ein späteres „Fertig“ ändert nichts mehr daran.
+    // Ist der Eintrag gelöscht, zählt „Fertig“ trotzdem, wenn die Uhr danach noch einmal lief („Rückgängig“), wenn es erst nach dem
+    // Löschen kam oder wenn der Löschende diese Fassung nie gesehen haben kann: Da hat jemand ohne Netz weitergestillt.
+    // Lieber ein Eintrag zu viel als einer zu wenig.
+    if (old && !c.basis && old.handy !== who.handy && c.id.startsWith('uhr-') && ended(family, c.id.slice(4))) {
+      const t = q.timer.get(family, c.id.slice(4)), mine = ends.get(c.id.slice(4)) || at;
+      const first = mine > 0 && mine < t.zeit && t.handy !== who.handy, again = old.weg && (old.zeit < t.zeit || at > old.zeit || (at > 0 && !q.had.get(family, c.id, json)));
+      if (first || again) write(family, c.id, c.art, json, 0, who.name, who, now, n.at, now);
+      return true;
+    }
+    // Gelöscht und gleich wieder geholt: Das Handy schickt genau das, was es schon kannte. Dann bleibt, was ein anderer inzwischen geändert hat.
+    if (old && !old.weg && old.nr !== c.basis && old.handy !== who.handy && seen(family, c)?.daten === json) return true;
     if (old && !wins(old, c, who, at)) return true;
     write(family, c.id, c.art, json, 0, old ? old.von : who.name, who, at, n.at, now);
     return true;
@@ -204,11 +223,18 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
     const who = { name: cleanName(u.von) || sender.name, handy: sender.handy }, at = timeOf(u.zeit, now);
     const t = q.timer.get(family, u.id), old = q.get.get(family, RUNNING);
     if (u.an) {
-      const may = t && t.beendet ? t.handy === who.handy || old?.nr === u.basis || at >= t.zeit : !!u.wieder && at >= (t ? t.zeit : 0);
+      // Hat ein anderes Handy sie beendet, ohne dass dieses es wusste, nimmt „Rückgängig“ nur das eigene „Fertig“ zurück
+      const may = t && t.beendet ? t.handy === who.handy || old?.nr === u.basis : !!u.wieder && at >= (t ? t.zeit : 0);
       if (may) q.setTimer.run(family, u.id, 0, who.handy, at);
       return;
     }
-    if (t && (t.beendet || (t.handy !== who.handy && at < t.zeit))) return;   // inzwischen hat sie jemand ausdrücklich fortgesetzt
+    if (t && t.beendet) {
+      if (t.handy === who.handy || !at || at >= t.zeit) return;
+      q.setTimer.run(family, u.id, 1, who.handy, at);   // war zuerst fertig, siehe apply. Wer jetzt noch „Rückgängig“ tippt, wusste das nicht:
+      if (old && old.weg && L.runId(JSON.parse(old.daten)) === u.id) write(family, RUNNING, 'U', old.daten, 1, old.von, who, now, old.wann, now);
+      return;
+    }
+    if (t && t.handy !== who.handy && at < t.zeit) return;   // inzwischen hat sie jemand ausdrücklich fortgesetzt
     q.setTimer.run(family, u.id, 1, who.handy, at);
     if (old && !old.weg && L.runId(JSON.parse(old.daten)) === u.id) write(family, RUNNING, 'U', old.daten, 1, who.name, who, at, old.wann, now);
   }
@@ -247,7 +273,7 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
     if (!run || run.weg) return;
     const id = L.runId(JSON.parse(run.daten)), e = q.get.get(family, 'uhr-' + id);
     if (!e || e.weg) return;
-    q.setTimer.run(family, id, 1, who.handy, now);
+    q.setTimer.run(family, id, 1, e.handy, Math.min(now, e.zeit));
     write(family, RUNNING, 'U', run.daten, 1, who.name, who, now, run.wann, now);
   }
 
@@ -282,17 +308,17 @@ export function openStore(file, secret = crypto.randomBytes(32)) {
       const max = q.max.get(family).n;
       // Andere Datenbank als beim letzten Mal (oder das Handy ist weiter als wir): von vorn abgleichen
       if ((epoche && epoche !== epoch) || seit > max) return { epoche: epoch, vonVorn: true, nr: 0, eintraege: [], abgelehnt: [], beendet: false, mehr: false };
-      const refused = [], touched = new Map(), who = { name, handy };
+      const refused = [], touched = new Map(), ends = new Map(), who = { name, handy };
       const timers = uhren.filter((u) => u && typeof u === 'object' && typeof u.id === 'string' && TIMER_RE.test(u.id)).slice(0, 100);
       db.exec('BEGIN IMMEDIATE');
       try {
         // Reihenfolge: zurückgenommene Uhren, Einträge, beendete Uhren, laufende Uhr
-        for (const u of timers) if (u.an) decideTimer(family, u, who, now);
+        for (const u of timers) if (u.an) decideTimer(family, u, who, now); else ends.set(u.id, timeOf(u.zeit, now));
         // „Rückgängig“ geht nur ganz: Läuft die Uhr nicht weiter, bleibt auch der Eintrag stehen …
         const stays = new Set(timers.filter((u) => u.an && ended(family, u.id)).map((u) => 'uhr-' + u.id));
         for (const c of aenderungen) {
           if (c && (c.id === RUNNING || (c.weg && stays.has(c.id)))) continue;
-          if (!apply(family, c, who, now) && c && typeof c.id === 'string') refused.push(c.id);
+          if (!apply(family, c, who, now, ends) && c && typeof c.id === 'string') refused.push(c.id);
         }
         // … und „Fertig“ auch: Gilt der Eintrag nicht, weil inzwischen jemand weiterstillt, läuft die Uhr weiter
         const sent = new Set(aenderungen.filter((c) => c && !c.weg).map((c) => c.id));

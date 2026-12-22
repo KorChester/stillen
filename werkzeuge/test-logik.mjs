@@ -1110,5 +1110,32 @@ test('Anleitung: zu jedem Schritt gibt es Text und Bild, Verweise auf andere Sch
   assert.deepEqual(A.PICS.filter((p) => !used.has(p)), [], 'kein Bild ohne Verwendung');
 });
 
+test('Auswertung: Im Schnitt zählen nur ganze Tage – keine Pause, kein Eintrag mit falschem Datum', () => {
+  const now = t('2026-12-22T10:00:00');
+  const day = (d, n = 9) => Array.from({ length: n }, (_, i) => ({ id: d + i, start: t(`2026-12-${d}T0${i}:00:00`), end: t(`2026-12-${d}T0${i}:20:00`), side: '' }));
+  const book = (...days) => { const db = L.emptyDb(); db.entries = L.sortEntries(days.flat()); return db; };
+  const mean = (db, n) => { const m = L.dayMean(L.dayStats(db, now, n)); return m && [m.days, m.feeds]; };
+  const week = ['16', '17', '18', '19', '20', '21', '22'].map((d) => day(d, d === '16' ? 2 : d === '22' ? 4 : 9));
+  for (const n of [7, 14, 30]) {
+    assert.deepEqual(mean(book(...week), n), [5, 9], 'ohne den ersten Tag und ohne heute, ' + n);
+    assert.deepEqual(mean(book(...week, day('01', 1)), n), [5, 9], 'ein Probe-Eintrag vom 1.12. ändert nichts, ' + n);
+  }
+  assert.deepEqual(mean(book(day('10', 3), day('11'), day('12', 2), ...week), 30), [6, 9], 'Pause: auch der letzte Tag davor und der erste danach nicht');
+  assert.equal(mean(book(day('01', 1), day('22', 3)), 30), null);
+  assert.equal(mean(book(day('21', 3), day('22', 3)), 7), null, 'gestern angefangen');
+  assert.deepEqual(mean(book(day('20', 1), day('21'), []), 7), [1, 9], 'heute steht noch nichts da');
+  // Windeln und Pre-Milch zählen genauso als Eintrag
+  const db = book(day('20', 1), day('22', 1));
+  db.diapers = [{ id: 'w', time: t('2026-12-21T08:00:00'), kind: 'N' }];
+  const m = L.dayMean(L.dayStats(db, now, 7));
+  assert.deepEqual([m.days, m.feeds, m.wet], [1, 0, 1]);
+});
+test('Nachtragen: sagt dazu, ob nur das Ende nicht passt', () => {
+  const now = t('2026-12-22T17:20:30'), B = (start, end) => L.buildTimes({ date: '2026-12-22', start, end, dateFixed: false }, null, now);
+  assert.deepEqual(B('09:30', '17:20'), { error: 'Das wären 7 Std 50 Min. Bitte die Zeiten prüfen.', needsEnd: true });
+  assert.deepEqual(B('23:50', '17:20'), { error: 'Das Ende liegt vor dem Beginn.', needsEnd: true });
+  assert.deepEqual(B('18:00', '17:20'), { error: 'Der Beginn liegt in der Zukunft. Stimmt das Datum?' });
+});
+
 console.log(`${passed} bestanden, ${failed} fehlgeschlagen`);
 process.exit(failed ? 1 : 0);

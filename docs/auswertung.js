@@ -5,7 +5,7 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich;
-  var BUILD = '1.3.5-895e0520';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.6-64fac88b';   // setzt werkzeuge/version.mjs
   var RELOAD_KEY = 'stillen.neu-laden';
   var VIEW_KEY = 'stillen.ansehen.v1';
   var INSTEAD_KEY = 'stillen.ansehen.statt.v1';   // Code in der Adresse, für den ein neuerer eingetippt wurde
@@ -61,6 +61,7 @@
   function clear(node) { node.textContent = ''; return node; }
   function hm(m) { return Math.floor(m / 60) + ':' + L.pad(m % 60); }
   function times(n) { return n + ' Mal'; }
+  function wetText(n) { return n + (n === 1 ? ' nasse Windel' : ' nasse Windeln'); }
 
   /* ---------- Daten holen ---------- */
 
@@ -242,7 +243,7 @@
       row.type = 'button';
       row.setAttribute('data-key', d.key);
       row.setAttribute('aria-pressed', d.key === chosen ? 'true' : 'false');
-      row.setAttribute('aria-label', d.label + ': ' + times(d.feeds) + ' gestillt, ' + d.ml + ' Milliliter Pre-Milch, ' + d.wet + ' nasse Windeln, ' + d.stool + ' Mal Stuhl');
+      row.setAttribute('aria-label', d.label + ': ' + times(d.feeds) + ' gestillt, ' + d.ml + ' Milliliter Pre-Milch, ' + wetText(d.wet) + ', ' + d.stool + ' Mal Stuhl');
       if (name[1]) label.appendChild(el('small', '', name[1]));
       d.bars.forEach(function (b) {
         var m = el('i', 'm feed');
@@ -299,7 +300,7 @@
     });
     var m = L.dayMean(all);
     $('mean').hidden = !m;
-    if (m) setText($('mean'), 'Im Schnitt pro Tag: ' + times(m.feeds) + ' gestillt, ' + (m.ml ? m.ml + ' ml Pre, ' : '') + m.wet + ' nasse Windeln.');
+    if (m) setText($('mean'), 'Im Schnitt pro Tag: ' + times(m.feeds) + ' gestillt, ' + (m.ml ? m.ml + ' ml Pre, ' : '') + wetText(m.wet) + '.');
   }
 
   function render() {
@@ -398,7 +399,20 @@
   });
   // Steht hier „Code eingeben“, wartet die Seite auf die Eingabe – außer es fehlt nur die Verbindung
   function wake() { if (!document.hidden && ($('ask').hidden || problem)) load(); }
-  window.addEventListener('hashchange', function () { var c = currentCode(); if (c && c !== code) { code = c; db = null; loadedDays = 0; load(); } });
+  // Bei offener Seite einen anderen Link angetippt: Dann ändert sich nur die Adresse. Das Bisherige gleich ausblenden,
+  // sonst stünde ohne Netz weiter das andere Tagebuch da.
+  window.addEventListener('hashchange', function () {
+    var c = currentCode();
+    if (!c || c === code) return;
+    code = c;
+    db = null;
+    loadedDays = 0;
+    problem = '';
+    $('main').hidden = true;
+    $('back').hidden = true;
+    $('error-bar').hidden = true;
+    load();
+  });
   document.addEventListener('visibilitychange', function () { visibleSince = Date.now(); wake(); });
   window.addEventListener('online', wake);
   window.addEventListener('storage', function () { if (!code) wake(); });

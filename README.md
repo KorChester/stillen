@@ -34,6 +34,14 @@ Mehrere Handys können dasselbe Tagebuch führen. Jedes Handy speichert weiter z
 - „Jemanden dazuholen“ zeigt einen QR-Code zum Mitmachen, „Auswertung zeigen“ einen zum reinen Ansehen.
 - Oben neben „Stillen“ steht, wer gerade einträgt. Antippen und einen anderen Namen wählen, auch auf demselben Handy.
 - Ohne Familien-Code bleibt alles wie bisher nur auf dem Handy.
+- Mit einem anderen Tagebuch verbunden? Der bisherige Stand bleibt als Kopie auf dem Handy, auch was noch nicht abgeglichen war. Wer sich wieder mit dem ersten verbindet, bekommt alles zurück.
+
+Wenn zwei zugleich etwas tun, ohne voneinander zu wissen (zum Beispiel ohne Netz), gilt im Zweifel: lieber ein Eintrag zu viel als einer zu wenig. Die Regeln stehen in `server.mjs` und sind in `test-abgleich.mjs` festgehalten:
+
+- Denselben Eintrag geändert: die spätere Änderung gilt.
+- Beide „Fertig“ getippt: ein Eintrag, das erste „Fertig“ gilt. Hatte den Eintrag vorher schon jemand gelöscht oder die Uhr verworfen, gibt es trotzdem einen.
+- Gelöscht wird nur, was man gesehen hat: Hat ein anderer den Eintrag inzwischen geändert, bleibt er stehen.
+- Gelöscht und gleich „Rückgängig“ ändert nichts an dem, was ein anderer inzwischen geändert hat.
 
 ## Wo liegen die Daten?
 
@@ -80,6 +88,9 @@ Regeln für Tests:
 
 - Eine Prüfung, die nicht laufen kann (Programm fehlt, alte Fassung nicht gefunden), ist fehlgeschlagen, nie „übersprungen“. Bis 1.3.2 war der QR-Code in der App kaputt, obwohl der Test „bestanden“ meldete: Er hatte kein Lesegerät und prüfte deshalb nichts.
 - Die Tests laufen in Chrome. Was nur das iPhone macht (Weichzeichner hinter der Uhr, Autokorrektur, Farbe hinter der Uhr bei hell/dunkel, Teilen-Fenster), vor größeren Änderungen zusätzlich im iPhone-Simulator ansehen.
+- Nach jeder Änderung am Aussehen die Bildschirme selbst ansehen, auch gerollt, quer, dunkel und mit großer Schrift. Vor 1.3.6 verdeckte die Kopfzeile zwei Beschriftungen, obwohl alle Prüfungen bestanden waren.
+- Große Schrift: Chrome auf Android vergrößert damit die ganze Seite (aus 360 px Breite werden 277 bei 130 % und 240 bei 150 %), „Seitenzoom“ am iPhone genauso. Diese Größen stehen als `GROSS` in `test-e2e.mjs`.
+- `test-e2e.mjs "Namensteil"` spielt einzelne Tests, `--teil=3/16` einen von 16 Teilen (`aktualisieren.sh` startet alle 16 zugleich, rund anderthalb Minuten).
 
 Eine neue Fassung lädt das iPhone im Hintergrund, prüft sie vollständig und zeigt sie beim nächsten Öffnen. Die Einträge bleiben dabei erhalten.
 

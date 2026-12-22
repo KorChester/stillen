@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.5-895e0520';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.6-64fac88b';   // setzt werkzeuge/version.mjs
   var SERVER = 'https://stillen.physiques-unlimited.de';
   var KEY = 'stillen.familie.v1';
   var RUNNING = '_uhr';      // die laufende Uhr ist ein eigener Datensatz
@@ -43,7 +43,7 @@
      zeit         Kennung → [wann hier geändert, Prüfsumme des neuen Inhalts]
      weg          Kennung → wann hier gelöscht
      wer          Kennung → wer es hier war (der Name lässt sich ja wechseln)
-     uhr          Kennung der Uhr → { an: läuft / beendet, wieder: war schon beendet, zeit, von }
+     uhr          Kennung der Uhr → { an: läuft / beendet, wieder: war schon beendet, zeit, von, basis: Stand, den das Handy dabei kannte }
      reserve      { fuer: Kennung, uhr }: eigene Uhr, die für eine fast gleichzeitige gemeinsame zurückgestellt wurde
      getrennt     Verbindung getrennt. Der Merkzettel bleibt, damit beim nächsten Verbinden nichts durcheinanderkommt. */
 
@@ -87,7 +87,14 @@
     return st;
   }
 
-  function store(storage, st) { storage.setItem(KEY, JSON.stringify(st)); }
+  // Wird der Speicher knapp, weicht zuerst die Kopie des vorigen Stands (wie beim Speichern der Einträge in logic.js)
+  function store(storage, st) {
+    var json = JSON.stringify(st);
+    try { storage.setItem(KEY, json); } catch (e) {
+      storage.removeItem(L.KEY_PREV);
+      storage.setItem(KEY, json);
+    }
+  }
 
   // Verbindung trennen: Die Codes kommen weg, der Merkzettel bleibt
   function part(storage) {
@@ -177,7 +184,7 @@
     for (id in b) {
       if (a[id] && a[id].sum === b[id].sum) continue;
       st.zeit[id] = [now, b[id].sum];
-      st.wer[id] = st.name;
+      if (st.stand[id] || !st.wer[id]) st.wer[id] = st.name;   // noch nie abgeschickt: von dem, der es eingetragen hat
       delete st.weg[id];
     }
     for (id in a) {
@@ -191,7 +198,7 @@
     if (x === y) return;
     var k = st.stand[RUNNING], again = !!y && (endedHere(st, y) || (!!k && k[1] === null && k[4] === y));
     if (x) st.uhr[x] = { an: false, zeit: now, von: st.name };
-    if (y) st.uhr[y] = { an: true, wieder: again, zeit: now, von: st.name };
+    if (y) st.uhr[y] = { an: true, wieder: again, zeit: now, von: st.name, basis: k ? k[0] : 0 };
     if (!y) { delete st.zeit[RUNNING]; delete st.wer[RUNNING]; }
   }
 
@@ -239,7 +246,7 @@
       var run = db.running ? L.runId(db.running) : '';
       for (id in st.uhr) {
         var u = st.uhr[id];
-        if (u.an === (id === run)) timers.push({ id: id, an: u.an, wieder: !!u.wieder, zeit: u.zeit, von: u.von, basis: st.stand[RUNNING] ? st.stand[RUNNING][0] : 0 });
+        if (u.an === (id === run)) timers.push({ id: id, an: u.an, wieder: !!u.wieder, zeit: u.zeit, von: u.von, basis: u.basis || 0 });
       }
       if (run && open(RUNNING) && !apart(db, st)) add(RUNNING);
     }
@@ -375,8 +382,8 @@
       if (id === RUNNING) continue;
       var s = st.stand[id];
       if (here[id] && editedAt(st, id, here[id].sum) === undefined) { st.zeit[id] = [s[3] || 0, here[id].sum]; st.wer[id] = s[2]; }
-      if (here[id]) again[id] = [-1, '', s[2], 0];   // -1: „kannte ich schon“, nur eben aus der anderen Datenbank
       if (!here[id] && s[1] === null && st.weg[id] === undefined) { st.weg[id] = s[3] || st.letzter; st.wer[id] = s[2]; }
+      if (here[id] || st.weg[id] !== undefined) again[id] = [-1, here[id] ? '' : null, s[2], 0];   // -1: „kannte ich schon“, nur eben aus der anderen Datenbank
     }
     if (k && k[1] === null && k[4] && !st.uhr[k[4]]) st.uhr[k[4]] = { an: false, zeit: k[3] || st.letzter, von: k[2] };
     if (k && db.running && k[4] === L.runId(db.running) && editedAt(st, RUNNING, here[RUNNING].sum) === undefined) {

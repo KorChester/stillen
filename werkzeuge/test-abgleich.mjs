@@ -18,9 +18,13 @@ async function test(name, fn) {
 }
 
 class Mem {
-  constructor() { this.m = new Map(); this.fail = ''; }
+  constructor() { this.m = new Map(); this.fail = ''; this.limit = Infinity; }
   getItem(k) { return this.m.has(k) ? this.m.get(k) : null; }
-  setItem(k, v) { if (this.fail && k === this.fail) throw new Error('voll'); this.m.set(k, String(v)); }
+  size(without) { let n = 0; for (const [k, v] of this.m) if (k !== without) n += k.length + v.length; return n; }
+  setItem(k, v) {
+    if ((this.fail && k === this.fail) || this.size(k) + k.length + String(v).length > this.limit) throw new Error('voll');
+    this.m.set(k, String(v));
+  }
   removeItem(k) { this.m.delete(k); }
 }
 
@@ -75,7 +79,10 @@ class Phone {
   stop() {
     let before = null;
     const e = this.do((d) => { before = d.running; return L.stopRunning(d, this.now()); });
-    if (e) e.undo = () => this.do((d) => { if (d.running || !L.getEntry(d, e.id)) return false; L.deleteEntry(d, e.id); return L.restoreRunning(d, before); });
+    // „Rückgängig“ und Löschen gelten nur, solange der Eintrag noch so dasteht (wie unchanged() in app.js)
+    const mine = (d) => { const x = L.getEntry(d, e.id); return !!x && x.start === e.start && x.end === e.end && x.side === e.side; };
+    if (e) e.undo = () => this.do((d) => { if (d.running || !mine(d)) return false; L.deleteEntry(d, e.id); return L.restoreRunning(d, before); });
+    if (e) e.drop = () => this.do((d) => mine(d) && !!L.deleteEntry(d, e.id));
     return e;
   }
   feed(start, end, side = 'L') { return this.do((d) => L.addEntry(d, { start: t(start), end: t(end), side })); }
@@ -455,6 +462,29 @@ await test('Voller Speicher: Fehler wird gemeldet, nichts geht kaputt, danach ge
   same(a, b);
 });
 
+await test('Speicher wird knapp: Zuerst weicht die Kopie, eingetragen und abgeglichen wird weiter', async () => {
+  const { fam, phones: [a, b] } = setup('Mama', 'Oma');
+  await a.join(fam.code); await b.join(fam.code);
+  for (let i = 0; i < 40; i++) a.do((d) => L.addBottle(d, { time: t('2026-12-20T08:00') + i * MIN, ml: 60 }));
+  await a.sync();
+  assert.ok(a.s.getItem(L.KEY_PREV), 'eine Kopie gibt es');
+  a.s.limit = a.s.size() + 10;
+  a.bottle('2026-12-21T07:00', 90);
+  assert.equal((await a.sync()).ok, true);
+  await b.sync(); same(a, b);
+  assert.equal(b.db.bottles.length, 41);
+  // Auch ohne Kopie kein Platz mehr: Dann bleibt alles, wie es war
+  a.s.removeItem(L.KEY_PREV);
+  a.s.limit = a.s.size() + 10;
+  const was = a.view();
+  assert.throws(() => a.bottle('2026-12-21T07:30', 95));
+  assert.deepEqual(a.view(), was);
+  a.s.limit = Infinity;
+  assert.equal((await a.sync()).ok, true);
+  await b.sync(); same(a, b);
+  assert.equal(b.db.bottles.length, 41);
+});
+
 await test('Sehr viele Einträge auf einmal (ein Jahr) gehen in Stücken', async () => {
   const { fam, phones: [a, b] } = setup('Mama', 'Oma');
   a.do((d) => {
@@ -540,7 +570,7 @@ await test('Uhr: Wer nicht weiß, dass schon jemand „Fertig“ getippt hat, ä
   const { fam, clock, phones: [a, b, c] } = setup('Mama', 'Papa', 'Oma');
   for (const p of [a, b, c]) await p.join(fam.code);
   a.start(); for (const p of [a, b, c]) await p.sync();
-  clock.t += 20 * MIN; const e = a.stop(); delete e.undo; await a.sync();
+  clock.t += 20 * MIN; const e = a.stop(); delete e.undo; delete e.drop; await a.sync();
   // Papa wechselt bei der alten Uhr die Seite, Oma tippt Stunden später „Fertig“
   clock.t += 10000; b.do((d) => L.toggleRunningSide(d, 'R')); await b.sync();
   clock.t += 100 * MIN; assert.ok(c.stop()); await c.sync();
@@ -731,12 +761,14 @@ await test('Zwei Handys mit derselben alten Sicherung: Wer zuerst verbunden ist,
 
 await test('Uhr: „Fertig“ von gestern gegen „Rückgängig“ von heute – Uhr und Eintrag gehören zusammen', async () => {
   // Oma tippt ohne Netz „Fertig“. Mama tippt später aus Versehen „Fertig“, nimmt es zurück und stillt weiter.
+  // Kommt Mamas Wunsch zuerst an, läuft die Uhr weiter. Steht Omas Eintrag schon im Tagebuch, bleibt er stehen.
   for (const order of ['Mama zuerst', 'Oma zuerst']) {
     const { fam, clock, phones: [a, b] } = setup('Mama', 'Oma');
     await a.join(fam.code); await b.join(fam.code); a.start(); await a.sync(); await b.sync();
     clock.t += 20 * MIN; b.stop(); clock.t += 5 * MIN; const e = a.stop(); clock.t += 3000; e.undo(); clock.t += 2000;
     for (const p of order === 'Mama zuerst' ? [a, b, a, b] : [b, a, b, a]) await p.sync();
     same(a, b, order);
+    if (order === 'Oma zuerst') { assert.deepEqual([a.db.running, a.db.entries.map((x) => x.end - x.start)], [null, [20 * MIN]], order); continue; }
     assert.ok(a.db.running && a.db.entries.length === 0, order + ': die Uhr läuft weiter');
     clock.t += MIN; a.stop(); await a.sync(); await b.sync(); same(a, b); assert.equal(b.db.entries.length, 1);
   }
@@ -745,6 +777,245 @@ await test('Uhr: „Fertig“ von gestern gegen „Rückgängig“ von heute –
   a.skew = -MIN; await a.join(fam.code); await b.join(fam.code); a.start(); await a.sync(); await b.sync();
   clock.t += 20 * MIN; b.stop(); await b.sync(); clock.t += 3000; const e = a.stop(); await a.sync(); clock.t += 3000; e.undo(); await a.sync(); await b.sync(); same(a, b);
   assert.equal(a.db.entries.length + (a.db.running ? 1 : 0), 1);
+});
+
+await test('Uhr: Veraltetes „Fertig“, dann gelöscht, zurückgenommen oder verworfen – der Eintrag der anderen bleibt', async () => {
+  // Mama hat längst beendet. Papas Handy war ohne Netz, zeigt noch die alte Uhr, und er räumt sie auf seine Weise weg.
+  const ways = {
+    'löschen': (p) => p.stop().drop(),
+    'zurücknehmen': (p, wait) => { const e = p.stop(); wait(3000); e.undo(); },
+    'zurücknehmen und verwerfen': (p, wait) => { const e = p.stop(); wait(3000); e.undo(); wait(5000); p.do((d) => !!L.discardRunning(d)); },
+    'zurücknehmen und noch einmal beenden': (p, wait) => { const e = p.stop(); wait(3000); e.undo(); wait(MIN); p.stop(); },
+    'verwerfen': (p) => p.do((d) => !!L.discardRunning(d)),
+    'verwerfen und zurücknehmen': (p, wait) => { const r = p.db.running; p.do((d) => !!L.discardRunning(d)); wait(3000); p.do((d) => L.restoreRunning(d, r)); }
+  };
+  for (const [way, clear] of Object.entries(ways)) for (const later of [5 * MIN, 4 * HOUR]) for (const net of ['ohne Netz', 'Antwort unterwegs', 'Antwort verloren']) {
+    const what = [way, later / MIN + ' Minuten', net].join(', ');
+    const { fam, clock, net: line, phones: [a, b, c] } = setup('Mama', 'Papa', 'Oma');
+    for (const p of [a, b, c]) await p.join(fam.code);
+    a.start(); for (const p of [a, b, c]) await p.sync();
+    clock.t += 20 * MIN; const e = a.stop(); await a.sync(); delete e.undo; delete e.drop;
+    clock.t += later;
+    const wait = (ms) => { clock.t += ms; };
+    if (net === 'ohne Netz') clear(b, wait);
+    else if (net === 'Antwort unterwegs') { line.hook = () => { line.hook = null; clear(b, wait); }; await b.sync(); }   // Papa tippt, bevor er vom Ende erfährt
+    else { line.lost = () => true; await b.sync(); clear(b, wait); await b.sync(); line.lost = null; }
+    for (let k = 0; k < 2; k++) for (const p of [b, a, c]) await p.sync();
+    for (const p of [a, b, c]) assert.deepEqual([p.db.entries, p.db.running], [[e], null], what + ', ' + p.name);
+    for (const p of [a, b, c]) { const st = G.load(p.s); assert.deepEqual([st.zeit, st.weg, st.uhr], [{}, {}, {}], what + ': nichts offen'); }
+    // Wer den Eintrag gesehen hat, darf ihn natürlich löschen
+    b.do((d) => !!L.deleteEntry(d, e.id)); for (const p of [b, a, c]) { await p.sync(); assert.equal(p.db.entries.length, 0, what); }
+  }
+});
+
+await test('Uhr: „Fertig“ nach fremdem „Verwerfen“ ergibt einen Eintrag – auch wenn es davor „Fertig“ und „Rückgängig“ gab', async () => {
+  for (const undone of [false, true]) {
+    const { fam, clock, phones: [a, b, c] } = setup('Mama', 'Papa', 'Oma');
+    for (const p of [a, b, c]) await p.join(fam.code);
+    a.start(); for (const p of [a, b, c]) await p.sync();
+    if (undone) { clock.t += MIN; const e = a.stop(); await a.sync(); await c.sync(); clock.t += 3000; assert.ok(e.undo()); await a.sync(); await c.sync(); }
+    clock.t += 10 * MIN; assert.ok(c.do((d) => !!L.discardRunning(d))); await c.sync(); await a.sync();
+    clock.t += 10 * MIN; const e = b.stop(); delete e.undo; delete e.drop;   // ohne Netz, weiß von nichts
+    for (const p of [b, a, c, b]) await p.sync();
+    for (const p of [a, b, c]) assert.deepEqual([p.db.entries, p.db.running], [[e], null], p.name + (undone ? ', mit Vorgeschichte' : ''));
+  }
+});
+
+await test('Uhr: „Fertig“ und gelöscht, während jemand ohne Netz weiterstillt – dessen Stillzeit geht nicht verloren', async () => {
+  const { fam, clock, net, phones: [a, b, c] } = setup('Mama', 'Papa', 'Oma');
+  for (const p of [a, b, c]) await p.join(fam.code);
+  a.start(); for (const p of [a, b, c]) await p.sync();
+  const from = clock.t, all = async () => { for (const p of [a, b, c, a, b, c]) await p.sync(); };
+  // Papa tippt zu früh auf „Fertig“ und löscht den Eintrag. Mama hat gerade kein Netz und stillt weiter
+  clock.t += 10 * MIN; const early = b.stop(); await b.sync();
+  clock.t += MIN; early.drop(); await b.sync(); await c.sync();
+  assert.deepEqual([c.view().e, c.view().r], [[], null]);
+  clock.t += 14 * MIN; const e = a.stop(); await all();
+  for (const p of [a, b, c]) assert.deepEqual([p.view().e, p.view().r], [[{ id: e.id, start: from, end: from + 25 * MIN, side: e.side }], null], p.name);
+  // Papa löscht erst, nachdem Mama ohne Netz fertig ist. Ihren Eintrag hat er nie gesehen: Er bleibt
+  clock.t += HOUR; const from2 = clock.t; a.start(); for (const p of [a, b, c]) await p.sync();
+  clock.t += 10 * MIN; const early2 = b.stop(); await b.sync();
+  clock.t += 8 * MIN; const e2 = a.stop();
+  clock.t += MIN; early2.drop(); await b.sync(); assert.deepEqual(b.view().e.map((x) => x.id), [e.id]);
+  clock.t += MIN; await all();
+  for (const p of [a, b, c]) assert.deepEqual(p.view().e.map((x) => [x.id, x.start, x.end]), [[e2.id, from2, from2 + 18 * MIN], [e.id, from, from + 25 * MIN]], p.name);
+  clock.t += MIN; a.do((d) => !!L.deleteEntry(d, e2.id)); await all();
+  // Diesmal ist Mamas „Fertig“ angekommen, nur die Antwort ging verloren. Papa sieht den Eintrag und löscht ihn: weg ist weg
+  clock.t += HOUR; a.start(); for (const p of [a, b, c]) await p.sync();
+  clock.t += 20 * MIN; const f = a.stop(); net.lost = () => true; await a.sync(); net.lost = null;
+  await b.sync(); assert.ok(b.view().e.some((x) => x.id === f.id), 'Papa sieht ihn');
+  clock.t += MIN; b.do((d) => !!L.deleteEntry(d, f.id)); await all();
+  for (const p of [a, b, c]) assert.deepEqual(p.view().e.map((x) => x.id), [e.id], p.name);
+});
+
+await test('Uhr: Ohne Netz gelöscht bleibt gelöscht, auch wenn ein anderer denselben Eintrag inzwischen gelöscht und zurückgeholt hat', async () => {
+  for (const change of [false, true]) {
+    const { fam, clock, phones: [a, b] } = setup('Mama', 'Papa');
+    await a.join(fam.code); await b.join(fam.code);
+    a.start(); clock.t += 20 * MIN; const e = a.stop(); delete e.undo; delete e.drop;
+    for (const p of [a, b, a]) await p.sync();
+    clock.t += 5 * MIN; a.do((d) => !!L.deleteEntry(d, e.id)); await a.sync();
+    clock.t += 3000; a.do((d) => !!L.addEntry(d, e)); await a.sync();
+    if (change) { clock.t += MIN; a.do((d) => !!L.updateEntry(d, e.id, { ...e, side: 'R' })); await a.sync(); }
+    clock.t += MIN; b.do((d) => !!L.deleteEntry(d, e.id));   // die ganze Zeit ohne Netz
+    for (const p of [b, a, b]) await p.sync();
+    for (const p of [a, b]) assert.deepEqual(p.db.entries, change ? [{ ...e, side: 'R' }] : [], p.name + (change ? ': geändert, das hat Papa nie gesehen' : ''));
+  }
+});
+
+await test('Gelöscht wird nur, was man gesehen hat: Eine Änderung, die das Handy noch nicht kannte, geht dabei nicht verloren', async () => {
+  const { fam, clock, phones: [a, b, c] } = setup('Mama', 'Papa', 'Oma');
+  for (const p of [a, b, c]) await p.join(fam.code);
+  const x = a.bottle('2026-12-21T08:00', 60), y = a.bottle('2026-12-21T09:00', 70);
+  for (const p of [a, b, c]) await p.sync();
+  const ml = (p) => p.db.bottles.map((z) => z.ml).sort();
+  // Papa verbessert die Menge, Oma löscht später den alten Stand (ohne Netz)
+  clock.t += MIN; b.do((d) => !!L.updateBottle(d, x.id, { time: x.time, ml: 90 })); await b.sync();
+  clock.t += 5 * MIN; c.do((d) => !!L.deleteBottle(d, x.id));
+  assert.deepEqual(ml(c), [70]);
+  for (const p of [c, a, b]) await p.sync();
+  for (const p of [a, b, c]) assert.deepEqual(ml(p), [70, 90], p.name);
+  assert.deepEqual([G.load(c.s).zeit, G.load(c.s).weg], [{}, {}], 'nichts mehr offen');
+  // Jetzt hat sie ihn gesehen: weg ist weg
+  clock.t += MIN; c.do((d) => !!L.deleteBottle(d, x.id));
+  for (const p of [c, a, b]) await p.sync();
+  for (const p of [a, b, c]) assert.deepEqual(ml(p), [70], p.name);
+  // Gelöscht und „Rückgängig“ mit Netz dazwischen, während Papa etwas ändert: Papas Änderung bleibt
+  clock.t += MIN; b.do((d) => !!L.updateBottle(d, y.id, { time: y.time, ml: 100 })); await b.sync();
+  clock.t += 1000; c.do((d) => !!L.deleteBottle(d, y.id)); await c.sync();
+  clock.t += 1000; c.do((d) => !!(L.getBottle(d, y.id) || L.addBottle(d, y)));   // wie „Rückgängig“ in app.js
+  for (const p of [c, a, b]) await p.sync();
+  for (const p of [a, b, c]) assert.deepEqual(ml(p), [100], p.name);
+});
+
+await test('Ohne Netz gelöscht und gleich zurückgeholt: überschreibt nicht, was inzwischen jemand anders geändert hat', async () => {
+  const { fam, clock, net, phones: [a, b] } = setup('Mama', 'Papa');
+  await a.join(fam.code); await b.join(fam.code);
+  a.feed('2026-12-21T09:00:00', '2026-12-21T09:20:00'); await a.sync(); await b.sync();
+  const [e] = b.db.entries, back = (p, x) => { p.do((d) => !!L.deleteEntry(d, x.id)); clock.t += 3000; p.do((d) => !!L.addEntry(d, x)); };
+  clock.t += MIN; a.do((d) => !!L.updateEntry(d, e.id, { ...e, end: e.end + 5 * MIN })); await a.sync();
+  clock.t += MIN; back(b, e);
+  for (const p of [b, a, b]) await p.sync();
+  for (const p of [a, b]) assert.equal(p.db.entries[0].end, e.end + 5 * MIN, 'Mamas Änderung gilt: ' + p.name);
+  assert.deepEqual([G.load(b.s).zeit, G.load(b.s).weg], [{}, {}], 'nichts mehr offen');
+  // Wirklich geändert: Das Spätere gilt weiterhin
+  clock.t += MIN; a.do((d) => !!L.updateEntry(d, e.id, { ...e, side: 'R' })); await a.sync();
+  clock.t += MIN; b.do((d) => !!L.updateEntry(d, e.id, { ...e, side: 'LR' }));
+  for (const p of [b, a, b]) await p.sync();
+  for (const p of [a, b]) assert.equal(p.db.entries[0].side, 'LR', p.name);
+  // Mama ändert etwas, während Papa gerade gelöscht hat und gleich „Rückgängig“ tippt: Ihre Änderung bleibt
+  const y = b.db.entries[0];
+  clock.t += MIN; b.do((d) => !!L.deleteEntry(d, y.id)); await b.sync();
+  clock.t += 1000; a.do((d) => !!L.updateEntry(d, y.id, { ...y, side: 'L' })); await a.sync();
+  clock.t += 1000; b.do((d) => !!L.addEntry(d, y));
+  for (const p of [b, a, b]) await p.sync();
+  for (const p of [a, b]) assert.equal(p.db.entries[0].side, 'L', p.name);
+  // Beide löschen, nur Papa holt es zurück: Es ist wieder da, ob er dazwischen Netz hatte oder nicht
+  const z = b.db.entries[0];
+  for (const online of [true, false]) {
+    clock.t += MIN; b.do((d) => !!L.deleteEntry(d, z.id)); if (online) await b.sync();
+    clock.t += 1000; a.do((d) => !!L.deleteEntry(d, z.id)); await a.sync();
+    clock.t += 1000; b.do((d) => !!L.addEntry(d, z));
+    for (const p of [b, a, b]) await p.sync();
+    for (const p of [a, b]) assert.deepEqual(p.db.entries, [z], p.name + (online ? '' : ', ohne Netz'));
+  }
+  // Das Löschen kam an, nur die Antwort ging verloren: „Rückgängig“ holt den Eintrag trotzdem zurück
+  const x = b.db.entries[0];
+  clock.t += MIN; b.do((d) => !!L.deleteEntry(d, x.id)); net.lost = () => true; await b.sync(); net.lost = null;
+  await a.sync(); assert.equal(a.db.entries.length, 0);
+  clock.t += 3000; b.do((d) => !!L.addEntry(d, x));
+  for (const p of [b, a, b]) await p.sync();
+  for (const p of [a, b]) assert.deepEqual(p.db.entries, [x], p.name);
+});
+
+await test('Uhr: Wer zuerst „Fertig“ getippt hat, gilt – auch wenn das ohne Netz war und erst später ankommt', async () => {
+  // Mama tippt „Fertig“, ihr Handy hat gerade kein Netz (oder sie macht es sofort aus). Bei allen anderen läuft die Uhr weiter,
+  // bis Papa sie Stunden später beendet. Danach geht Mamas Handy wieder an.
+  const ways = {
+    'lässt es so': () => {},
+    'berichtigt das Ende': (p, e) => p.do((d) => !!L.updateEntry(d, e.id, { start: e.start, end: e.start + 30 * MIN, side: 'R' })),
+    'löscht': (p, e) => e.drop(),
+    'nimmt zurück und verwirft': (p, e) => { e.undo(); p.do((d) => !!L.discardRunning(d)); },
+    'verwirft gleich': null
+  };
+  for (const [way, then] of Object.entries(ways)) for (const late of [false, true]) for (const edited of [false, true]) {
+    const what = [way, late ? 'kommt erst nach Mamas an' : 'kommt vor Mamas an', edited ? 'Mama hat noch die Seite ergänzt' : ''].join(', ');
+    const { fam, clock, phones: [a, b, c] } = setup('Mama', 'Papa', 'Oma');
+    for (const p of [a, b, c]) await p.join(fam.code);
+    a.start(); for (const p of [a, b, c]) await p.sync();
+    clock.t += 20 * MIN; let e = a.stop(); delete e.undo; delete e.drop;
+    if (edited) { clock.t += MIN; a.do((d) => !!L.updateEntry(d, e.id, { start: e.start, end: e.end, side: 'L' })); e = a.db.entries[0]; }
+    clock.t += 4 * HOUR;
+    if (then) { const x = b.stop(); await b.sync(); clock.t += 3000; then(b, x); } else b.do((d) => !!L.discardRunning(d));
+    clock.t += MIN;
+    if (!late) { await b.sync(); await c.sync(); }
+    for (const p of [a, b, c, a]) await p.sync();
+    for (const p of [a, b, c]) assert.deepEqual([p.db.entries, p.db.running], [[e], null], what + ': ' + p.name);
+    for (const p of [a, b, c]) { const st = G.load(p.s); assert.deepEqual([st.zeit, st.weg, st.uhr], [{}, {}, {}], what + ': nichts offen'); }
+    // Danach ist es ein ganz normaler Eintrag: ändern und löschen geht von jedem Handy
+    b.do((d) => !!L.updateEntry(d, e.id, { start: e.start, end: e.end - MIN, side: 'LR' })); for (const p of [b, a, c]) await p.sync();
+    for (const p of [a, c]) assert.equal(p.db.entries[0].side, 'LR', what);
+    c.do((d) => !!L.deleteEntry(d, e.id)); for (const p of [c, a, b]) { await p.sync(); assert.equal(p.db.entries.length, 0, what); }
+  }
+});
+
+await test('Zufall: eine Uhr, mehrere tippen ohne Netz auf „Fertig“ und räumen auf – es bleibt der Eintrag, der zuerst da war', async () => {
+  let seed = Number(process.env.SEED || 1) + 17;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  for (let game = 0; game < Number(process.env.SPIELE || 60) * 3; game++) {
+    const { fam, clock, net, phones } = setup('Mama', 'Papa', 'Oma', 'Opa');
+    for (const p of phones) await p.join(fam.code);
+    pick(phones).start(); for (let k = 0; k < 2; k++) for (const p of phones) await p.sync();
+    const id = 'uhr-' + L.runId(phones[0].db.running), log = [];
+    net.mode = () => (rnd() < 0.5 ? 'hin' : ''); net.lost = () => rnd() < 0.2;
+    let first = null;   // was zuerst beendet wurde – so, wie es dieses Handy zuletzt haben wollte
+    const order = [...phones].sort(() => rnd() - 0.5).slice(0, 2 + Math.floor(rnd() * 3));
+    for (const p of order) {
+      clock.t += Math.ceil(rnd() * 90) * MIN;
+      if (rnd() < 0.3) await pick(phones).sync();
+      if (!p.db.running) continue;                       // hat es schon erfahren
+      const e = p.stop(); log.push(p.name + ' ' + L.clock(clock.t));
+      const way = first ? pick(['', 'löschen', 'zurück', 'ändern']) : pick(['', 'ändern']);
+      if (rnd() < 0.5) await p.sync();
+      clock.t += 3000;
+      if (way === 'löschen') e.drop();
+      if (way === 'zurück') { e.undo(); clock.t += 2000; if (p.db.running) p.do((d) => !!L.discardRunning(d)); }
+      if (way === 'ändern' && L.getEntry(p.db, id) && L.getEntry(p.db, id).end === e.end) p.do((d) => !!L.updateEntry(d, id, { start: e.start, end: e.end, side: 'R' }));
+      log.push(way);
+      if (!first) first = { p, e: L.getEntry(p.db, id) };
+    }
+    net.mode = 'an'; net.lost = null; clock.t += 1000;
+    for (let k = 0; k < 3; k++) for (const p of [...phones].sort(() => rnd() - 0.5)) await p.sync();
+    for (const p of phones) assert.deepEqual([p.db.entries, p.db.running], [[first.e], null], `Spiel ${game}, ${p.name}: ${log.join(', ')}`);
+  }
+});
+
+await test('Uhr: Fremden Eintrag gelöscht, danach Sicherung des Servers zurückgespielt – er bleibt gelöscht', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-server-'));
+  try {
+    const secret = loadSecret(path.join(dir, 'schluessel'));
+    let store = openStore(path.join(dir, 'a.sqlite'), secret), net = link(store);
+    const fam = store.addFamily('Probe'), clock = { t: t('2026-12-21T12:00:00') };
+    const a = new Phone('Mama', net, clock), b = new Phone('Papa', net, clock);
+    await a.join(fam.code); await b.join(fam.code);
+    a.start(); await a.sync(); clock.t += 20 * MIN; const e = a.stop(); await a.sync(); await b.sync();
+    assert.equal(b.db.entries.length, 1);
+    const saved = store.backup(path.join(dir, 'sicherung'));
+    clock.t += MIN; b.do((d) => !!L.deleteEntry(d, e.id)); await b.sync(); await a.sync();
+    assert.deepEqual([a.db.entries.length, b.db.entries.length], [0, 0]);
+    store.close();
+    fs.copyFileSync(path.join(dir, 'sicherung', saved), path.join(dir, 'b.sqlite'));
+    store = openStore(path.join(dir, 'b.sqlite'), secret);
+    store.renewEpoch();
+    assert.equal(store.families()[0].eintraege, 1, 'in der Sicherung steht er noch');
+    net = link(store); a.net = net; b.net = net;
+    for (const p of [b, a]) {   // Papa zuerst: Er hat gelöscht, eingetragen hatte es Mama
+      assert.equal((await p.sync()).ok, true);
+      assert.deepEqual([p.db.entries.length, store.families()[0].eintraege], [0, 0], p.name);
+    }
+    store.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 await test('Uhr: Papa startet aus Versehen und verwirft – Mamas Stillen läuft weiter, auch wenn beides zusammenfiel', async () => {
@@ -1043,12 +1314,14 @@ await test('Namen: übliche von Anfang an, neue kommen dazu, jede Änderung geh�
   const one = a.bottle('2026-12-21T08:00', 60), gone = a.bottle('2026-12-21T09:00', 70);
   await a.sync();
   rename(a, 'Tante Ida');
+  a.do((d) => L.updateBottle(d, one.id, { time: one.time, ml: 65 }));   // eingetragen hat es trotzdem Mama
   const two = a.bottle('2026-12-21T10:00', 80);
   a.do((d) => L.deleteBottle(d, gone.id));
   await a.sync();
   net.mode = 'an';
   await a.sync(); await b.sync();
   assert.deepEqual([G.load(b.s).stand[one.id][2], G.load(b.s).stand[two.id][2]], ['Mama', 'Tante Ida']);
+  assert.deepEqual(b.db.bottles.map((x) => x.ml).sort(), [65, 80]);
   assert.deepEqual(G.load(a.s).wer, {}, 'nach dem Abgleich ist nichts mehr zu merken');
   assert.deepEqual(store.names(fam.nr), ['Mama', 'Papa', 'Oma', 'Opa', 'Tante Ida']);
   // gleiche Namen nicht doppelt, Unsinn wird bereinigt, nicht endlos viele
