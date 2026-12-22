@@ -2,27 +2,27 @@
    VERSION und FILES setzt werkzeuge/version.mjs (läuft in aktualisieren.sh). */
 'use strict';
 
-var VERSION = '1.3.5-75005fdf';
+var VERSION = '1.3.5-895e0520';
 var CACHE = 'stillen-' + VERSION;
 // Datei → Prüfsumme (SHA-256). Eine neue Fassung wird nur übernommen, wenn jede Datei genau so ankommt.
 // So landet nie eine Mischung aus alten und neuen Dateien im Offline-Speicher.
 var FILES = {
-  "./abgleich.js": "033795804310fc56fd04b28bd1511d7303d9a83af9ba4f07687922f91c7d7bc1",
-  "./anleitung.js": "db80b1c9c80fd15c8ffc037b73ca416781b6a624068668a33d99eaa8b595e109",
-  "./app.css": "a6a4075f2e32d928abe367a5c5322738222393937842b33408cce78798f60d00",
-  "./app.js": "ede5f667aad31960be8bdc464094cc3caa3521f42a679efd9ad3f4e309aa9463",
-  "./auswertung.css": "a90245c0273cd20b78af8b301cb953c891c2d87db93f1753e1bf1d60d283d2c7",
-  "./auswertung.html": "38d9f316fabb5b745d4624135a1527e15b6f0c7d063fe045d892f066f9048e67",
-  "./auswertung.js": "2759e597b65b0d32272e54cd1108c4722813b8d26d552707a9155ebbdf7e147b",
+  "./abgleich.js": "cf76942934b5107301a992b6f00878e60f4531bf95d0175e74eca3e539bfc0a1",
+  "./anleitung.js": "5a8de3c66a42a8f67c5a90410e7ceb62d2c34a7eac62401afe1b64f51648ae11",
+  "./app.css": "c5e467edad98cb0d8943d0bcc5e17f7681578709ad32959ad51f2360f62bd9c6",
+  "./app.js": "e2c2fc8219e4a68edfc923ff333068b23b5233bff55a2cb97390f7f67bcd0a05",
+  "./auswertung.css": "e3d66eaab361f09dedc1fcb5b0ed508cf21540691427707aaf93fc5a7340d438",
+  "./auswertung.html": "a008dec2111d874bb39fd5eb98b7c1915c8ea3af74858ee26fd746f2dfcc2e85",
+  "./auswertung.js": "0df141ccbddd29cd34ae3202216c8462294a7982eb463896dac40ee1088a6188",
   "./icon-180.png": "f0cd3ef1a68400a0215375f3c82e3c02f6371babc2eb28e6d58ab137aff1751a",
   "./icon-192.png": "c5a8414da8229af4f76156a79c136150c31f9533359bb6bfeacdc0be0e45f6c6",
   "./icon-512.png": "8d37c0af4798c1a8bb377a9181513168715e4ee97e63611119234bd3b5fd3499",
   "./icon-maskable-512.png": "f952ae1797a87b43b95d228f0f9fc8d7edec264f58222369109196e4f34d521a",
-  "./index.html": "c8cf610ca49ba082d816a2963ef2c1ebf35ea07a46d166e1d57dc425d319b762",
-  "./logic.js": "125faa80a35eb9f76166a449852970953bd6bac5a4c230f9b0d400e29e3a27f3",
+  "./index.html": "6bbdf9e5a8bc2498c4a091f2c284b5f3030fcc8ba552d62dde6506def7d5abaa",
+  "./logic.js": "d0f60c12c0885ee1124cf1004a4b1cc52106a2eaab8fd8313dbec5939a876d7f",
   "./manifest.webmanifest": "169992e732f4b0090e527840d010668c5225779e0e72ad9cddbe7533741bb673",
-  "./mitmachen.html": "56151908d5950a3294c28ae681b164b30b99a66611831b62862ea682d03fe87d",
-  "./qr.js": "4f66896c1c3d0371b25a5770522c3fa01397d390622c22c557a5a5632a00d246"
+  "./mitmachen.html": "394f53c9536ba0131a1f8e884bad8b0592c955ba820d03cad89fb0827c3a0647",
+  "./qr.js": "c001ad4511a6d2f54f5565b88ee8ccd6faaa3d9471fe4e8fb3f4a8c793aff9f0"
 };
 var NAMES = Object.keys(FILES);
 var SCOPE = new URL('./', self.location).pathname;

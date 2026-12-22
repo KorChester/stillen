@@ -4,7 +4,7 @@
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
   var VERSION = '1.3.5';
-  var BUILD = '1.3.5-75005fdf';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var BUILD = '1.3.5-895e0520';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -1216,6 +1216,14 @@
         : 'In den Einstellungen kannst du ' + (one ? 'ihn' : 'sie') + ' später noch dazuholen.'));
   }
 
+  // Frage wieder auf Anfang: beim Öffnen, und wenn nach „anderes Tagebuch“ ein anderer Code eingegeben wird
+  function resetKeep() {
+    otherDiary = false;
+    chooseKeep(true);
+    show($('join-keep'), hasData() && !fam);
+    setNote('join-note', '', false);
+  }
+
   /* Namen zur Auswahl: die aus der Familie; solange der Server noch keine nennt, die üblichen */
   var USUAL_NAMES = ['Mama', 'Papa', 'Oma', 'Opa'];
 
@@ -1309,15 +1317,12 @@
     hideToast();
     var n = db.entries.length + db.diapers.length + db.bottles.length;
     joining = false;
-    otherDiary = false;
-    chooseKeep(true);
+    resetKeep();
     $('join-code').value = code ? G.showCode(code) : '';
     askedCode = '';
     showJoinNames(fam ? familyNames() : USUAL_NAMES);
     setJoinName(fam ? fam.name : '');
-    show($('join-keep'), n > 0 && !fam);
     setText($('join-keep-label'), 'Auf diesem Handy ' + (n === 1 ? 'steht schon 1 Eintrag' : 'stehen schon ' + n + ' Einträge') + '. Ins gemeinsame Tagebuch mitnehmen?');
-    setNote('join-note', '', false);
     setText($('join-save'), 'Verbinden');
     openDialog($('dlg-join'));
     lookUpNames();
@@ -1346,7 +1351,7 @@
       // abgeglichen ist. War es ein anderes Tagebuch, nichts ungefragt vermischen.
       var known = G.load(store, true);
       var same = !!known && (known.code === code || (!!known.familie && known.familie === r.family));
-      if (known && known.familie && !same && hasData() && $('join-keep').hidden) {
+      if (known && known.familie && !same && hasData() && !otherDiary) {
         otherDiary = true;
         chooseKeep(false);
         show($('join-keep'), true);
@@ -2010,7 +2015,10 @@
     $('who-cancel').addEventListener('click', function () { closeDialog($('dlg-who')); });
     $('dlg-who').addEventListener('click', closeOnBackdrop);
     $('dlg-who').addEventListener('close', afterDialogClosed);
-    $('join-code').addEventListener('input', lookUpNames);
+    $('join-code').addEventListener('input', function () {
+      if (otherDiary) resetKeep();
+      lookUpNames();
+    });
     $('btn-invite').addEventListener('click', function () { openShare(false); });
     $('btn-share').addEventListener('click', function () { openShare(true); });
     $('btn-leave').addEventListener('click', onLeave);

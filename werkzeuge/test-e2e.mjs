@@ -2643,24 +2643,30 @@ test('Familie: zwei Tagebücher auf einem Handy (zwei Enkel) – die Einträge d
   await A.tap('#btn-diaper');
   await A.tap('#kind-N');
   assert.equal((await A.store()).diapers.length, 1);
-  const change = async (code) => {
-    await sleep(700);
-    await A.tap('#btn-settings');
-    await A.tap('#btn-join');
-    await A.fill('#join-code', code);
-    await A.tap('#join-form [data-name="Oma"]');
-    if (!(await A.pressed('#keep-no')) && await A.shown('#join-keep')) await A.tap('#keep-no');
-    await A.tap('#join-save');
-    await sleep(500);
-    if (await A.openDialog()) {   // „Das ist ein anderes Tagebuch als bisher …“
-      assert.equal(await A.pressed('#keep-no'), true, 'nie ungefragt vermischen');
-      assert.match(await A.txt('#join-keep-note'), /^Dann verschwind(et er|en sie) hier aus dem Verlauf\. Zurück komm(t er|en sie), wenn du dich wieder mit dem bisherigen Tagebuch verbindest\.$/);
-      await sleep(300);
-      await A.tap('#join-save');
-    }
-    await until('verbindet nicht', async () => (await A.store('stillen.familie.v1')).code === code.replace(/-/g, '') && (await A.store('stillen.familie.v1')).familie !== '');
-  };
-  await change(two.code);
+  const openJoin = async () => { await sleep(700); await A.tap('#btn-settings'); await A.tap('#btn-join'); };
+  const joined = (code) => until('verbindet nicht', async () => (await A.store('stillen.familie.v1')).code === code.replace(/-/g, '') && (await A.store('stillen.familie.v1')).familie !== '');
+  const keep = async () => [await A.shown('#join-keep'), await A.pressed('#keep-yes'), await A.txt('#join-keep-note'), await A.txt('#join-note')];
+  const asks = [true, false, 'Dann verschwinden sie hier aus dem Verlauf. Zurück kommen sie, wenn du dich wieder mit dem bisherigen Tagebuch verbindest.',
+    'Das ist ein anderes Tagebuch als bisher. Bitte auswählen und noch einmal auf „Verbinden“ tippen.'];
+  await openJoin();
+  await A.fill('#join-code', two.code);
+  await A.tap('#join-form [data-name="Oma"]');
+  assert.deepEqual(await keep(), [true, true, '', ''], 'welches Tagebuch es ist, weiß die App hier noch nicht');
+  await A.tap('#join-save');   // steht noch auf „Mitnehmen“
+  await until('vermischt ungefragt', async () => (await A.txt('#join-note')) !== '');
+  assert.deepEqual(await keep(), asks);
+  assert.equal((await A.store('stillen.familie.v1')).code, '', 'noch nicht verbunden');
+  // anderer Code: Die Frage fängt von vorn an
+  await A.fill('#join-code', one.code);
+  assert.deepEqual(await keep(), [true, true, '', '']);
+  await A.fill('#join-code', two.code);
+  await sleep(700);
+  await A.tap('#join-save');
+  await until('fragt kein zweites Mal', async () => (await A.txt('#join-note')) !== '');
+  assert.deepEqual(await keep(), asks);
+  await sleep(700);
+  await A.tap('#join-save');
+  await joined(two.code);
   let s = await A.store();
   assert.deepEqual([s.entries.length, s.diapers.length], [0, 0]);
   await sleep(700);
@@ -2669,7 +2675,12 @@ test('Familie: zwei Tagebücher auf einem Handy (zwei Enkel) – die Einträge d
   await A.tap('#set-close');
   await sleep(700);
   await leave();
-  await change(one.code);
+  await openJoin();
+  await A.fill('#join-code', one.code);
+  await A.tap('#join-form [data-name="Oma"]');
+  assert.equal(await A.shown('#join-keep'), false, 'hier steht gerade nichts');
+  await A.tap('#join-save');
+  await joined(one.code);
   await until('Eintrag vom Server fehlt', async () => (await A.store()).entries.length === 1);
   assert.equal((await A.store()).diapers.length, 0);
   await sleep(700);
