@@ -6,7 +6,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.2-8d69c1e1';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.2-8a8e51f4';   // setzt werkzeuge/version.mjs
 
   /* ---------- Welches Gerät, welcher Browser? ---------- */
 
@@ -70,10 +70,10 @@
       else if (where.browser === 'chrome') step(['Tippe neben der Adresse auf ', { i: 'teilen' }], 'chrome');
       else step(['Tippe in deinem Browser auf ', { i: 'teilen' }], 'teilen', 'Das Zeichen steht neben der Adresse oder im Menü {punkte}. Findest du es nicht, öffne den Link in Safari.');
       if (fresh) {
-        step(['Tippe rechts auf ', { b: 'Mehr anzeigen' }], 'mehr', 'Fehlt der Knopf? Dann einfach nach unten wischen.');
+        step(['Tippe unten rechts auf ', { b: 'Mehr anzeigen' }], 'mehr', 'Fehlt der Knopf? Dann einfach nach unten wischen.');
         step(['Tippe auf ', { b: 'Zum Home-Bildschirm' }], 'liste');
       } else step(['Tippe auf ', { b: 'Zum Home-Bildschirm' }], 'liste18', 'Dafür musst du etwas nach unten wischen.');
-      step(['Tippe oben rechts auf ', { b: 'Hinzufügen' }], fresh ? 'hinzu' : 'hinzu18', fresh ? '„Als Web-App öffnen“ bleibt eingeschaltet.' : '');
+      step(['Tippe oben rechts auf ', { b: 'Hinzufügen' }], fresh ? 'hinzu' : 'hinzu18', fresh ? 'Ist der Knopf noch grau, kurz warten. „Als Web-App öffnen“ bleibt eingeschaltet.' : '');
       step(o.invited ? ['Öffne das neue Symbol und tippe an, ', { b: 'wer du bist' }, '. Fertig!'] : ['Öffne die App ab jetzt über das ', { b: 'neue Symbol' }], o.invited ? 'symbolName' : 'symbol');
       return { name: NAMES[where.browser] || '', viaSafari: false, steps: s };
     }
