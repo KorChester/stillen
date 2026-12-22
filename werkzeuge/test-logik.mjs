@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 const code = fs.readFileSync(new URL('../docs/logic.js', import.meta.url), 'utf8');
 vm.runInThisContext(code, { filename: 'logic.js' });
 const L = globalThis.StillenLogic;
+vm.runInThisContext(fs.readFileSync(new URL('../docs/anleitung.js', import.meta.url), 'utf8'), { filename: 'anleitung.js' });
+const A = globalThis.StillenAnleitung;
 
 let passed = 0, failed = 0;
 function test(name, fn) {
@@ -1030,6 +1032,72 @@ test('Stand aufräumen: kaputte Pre-Milch-Einträge fallen heraus, der Rest blei
   assert.deepEqual(db.bottles.map((b) => [b.id, b.ml]), [['a', 60], ['b', 45]]);
   assert.deepEqual(L.normalizeDb({ v: 3, bottles: 'unsinn' }).bottles, []);
   assert.deepEqual(L.normalizeDb(null).bottles, []);
+});
+
+const IOS = (rest, os = '18_7') => `Mozilla/5.0 (iPhone; CPU iPhone OS ${os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) ${rest}`;
+const PHONES = {
+  safari27: [IOS('Version/27.2 Mobile/15E148 Safari/604.1'), 'iPhone', 5, ['ios', false, 'safari', 27]],
+  safari26: [IOS('Version/26.1 Mobile/15E148 Safari/604.1', '18_6'), 'iPhone', 5, ['ios', false, 'safari', 26]],
+  safari18: [IOS('Version/18.5 Mobile/15E148 Safari/604.1', '18_5'), 'iPhone', 5, ['ios', false, 'safari', 18]],
+  safari15: [IOS('Version/15.6 Mobile/15E148 Safari/604.1', '15_8'), 'iPhone', 5, ['ios', false, 'safari', 15]],
+  chrome: [IOS('CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1'), 'iPhone', 5, ['ios', false, 'chrome', 26]],
+  chrome27: [IOS('CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1', '27_2'), 'iPhone', 5, ['ios', false, 'chrome', 27]],
+  chrome17: [IOS('CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1', '17_5'), 'iPhone', 5, ['ios', false, 'chrome', 17]],
+  edge: [IOS('Version/18.0 EdgiOS/143.0.3650.45 Mobile/15E148 Safari/604.1'), 'iPhone', 5, ['ios', false, 'edge', 18]],
+  firefox: [IOS('FxiOS/145.0 Mobile/15E148 Safari/605.1.15'), 'iPhone', 5, ['ios', false, 'firefox', 26]],
+  google: [IOS('GSA/391.0.836500203 Mobile/15E148 Safari/604.1'), 'iPhone', 5, ['ios', false, 'andere', 26]],
+  instagram: [IOS('Mobile/15E148 Instagram 400.0.0.21.77 (iPhone16,1; iOS 26_1)'), 'iPhone', 5, ['ios', false, 'inapp', 26]],
+  facebook: [IOS('Mobile/15E148 [FBAN/FBIOS;FBAV/530.0.0;]'), 'iPhone', 5, ['ios', false, 'inapp', 26]],
+  ipad: ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15', 'MacIntel', 5, ['ios', true, 'safari', 26]],
+  ipadChrome: ['Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1', 'iPad', 5, ['ios', true, 'chrome', 26]],
+  mac: ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15', 'MacIntel', 0, ['', false, 'andere', 0]],
+  windows: ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36', 'Win32', 0, ['', false, 'andere', 0]],
+  android: ['Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36', 'Linux armv81', 5, ['android', false, 'chrome', 0]],
+  samsung: ['Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/29.0 Chrome/136.0.0.0 Mobile Safari/537.36', 'Linux armv81', 5, ['android', false, 'samsung', 0]],
+  androidFirefox: ['Mozilla/5.0 (Android 15; Mobile; rv:146.0) Gecko/146.0 Firefox/146.0', 'Linux armv81', 5, ['android', false, 'firefox', 0]],
+  androidEdge: ['Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36 EdgA/143.0.0.0', 'Linux armv81', 5, ['android', false, 'edge', 0]],
+  androidApp: ['Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/AP4A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/143.0.0.0 Mobile Safari/537.36 Instagram 400.0.0', 'Linux armv81', 5, ['android', false, 'inapp', 0]]
+};
+const where = (k) => A.detect({ userAgent: PHONES[k][0], platform: PHONES[k][1], maxTouchPoints: PHONES[k][2] });
+
+test('Anleitung: Gerät und Browser werden richtig erkannt', () => {
+  for (const k in PHONES) { const w = where(k); assert.deepEqual([w.os, w.pad, w.browser, w.version], PHONES[k][3], k); }
+  assert.deepEqual(A.detect({}), { os: '', pad: false, browser: 'andere', version: 0 });
+});
+test('Anleitung: jedes Handy bekommt seine eigenen Schritte', () => {
+  const pics = (k, o) => A.plan(where(k), o).steps.map((s) => s.pic).join(' ');
+  const inv = { invited: true };
+  assert.equal(pics('safari27', inv), 'safari27 menue27 mehr liste hinzu symbolName');
+  assert.equal(pics('safari26', inv), 'safari26 menue26 mehr liste hinzu symbolName');
+  assert.equal(pics('safari18', inv), 'safari18 liste18 hinzu18 symbolName');
+  assert.equal(pics('chrome', inv), 'chrome mehr liste hinzu symbolName');
+  assert.equal(pics('chrome17', inv), 'chrome liste18 hinzu18 symbolName');
+  assert.equal(pics('firefox', inv), 'teilen mehr liste hinzu symbolName');
+  assert.equal(pics('ipad', inv), 'ipad mehr liste hinzu symbolName');
+  assert.equal(pics('instagram', inv), 'inapp');
+  assert.equal(pics('safari27'), 'safari27 menue27 mehr liste hinzu symbol', 'ohne Einladung ist nichts auszuwählen');
+  assert.equal(pics('android'), 'android aMenue aFrage symbol');
+  assert.equal(pics('samsung'), 'samsung sMenue sFrage symbol');
+  assert.equal(pics('android', { button: true }), 'knopf aFrage symbol');
+  assert.equal(pics('androidApp', { button: true }), 'inapp');
+  assert.equal(pics('mac'), '');
+  assert.deepEqual(['safari27', 'chrome', 'firefox', 'samsung', 'android', 'google'].map((k) => A.plan(where(k)).name), ['Safari', 'Chrome', 'Firefox', 'Samsung Internet', 'Chrome', '']);
+});
+test('Anleitung: zu jedem Schritt gibt es Text und Bild, Verweise auf andere Schritte stimmen', () => {
+  const used = new Set();
+  const words = (s) => s.say.map((x) => (typeof x === 'string' ? x : x.b || '')).join('');
+  for (const k in PHONES) for (const o of [{}, { invited: true }, { button: true }]) {
+    const p = A.plan(where(k), o);
+    for (const s of p.steps) {
+      assert.ok(words(s).length > 8, k);
+      assert.ok(s.pic === 'knopf' || A.PICS.includes(s.pic), k + ': ' + s.pic);
+      used.add(s.pic);
+      const m = /weiter mit Schritt (\d)/.exec(s.aside);
+      if (m) assert.match(words(p.steps[m[1] - 1]), /Mehr anzeigen/, k);
+      for (const x of [...s.say.filter((y) => y.i).map((y) => y.i), ...[...s.aside.matchAll(/\{(\w+)\}/g)].map((y) => y[1])]) assert.ok(['teilen', 'seitenmenue', 'seitenmenueS', 'punkte', 'punkteHoch'].includes(x), x);
+    }
+  }
+  assert.deepEqual(A.PICS.filter((p) => !used.has(p)), [], 'kein Bild ohne Verwendung');
 });
 
 console.log(`${passed} bestanden, ${failed} fehlgeschlagen`);

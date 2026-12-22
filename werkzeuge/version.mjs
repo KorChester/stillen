@@ -21,6 +21,7 @@ const STAMPS = {
   'app.js': /(var BUILD = ')[^']*(';)/,
   'abgleich.js': /(var BUILD = ')[^']*(';)/,
   'qr.js': /(var BUILD = ')[^']*(';)/,
+  'anleitung.js': /(var BUILD = ')[^']*(';)/,
   'mitmachen.html': /(<html lang="de" data-fassung=")[^"]*(")/,
   'auswertung.html': /(<html lang="de" data-fassung=")[^"]*(")/,
   'auswertung.css': /(--fassung-auswertung: ")[^"]*(";)/,

@@ -49,6 +49,7 @@ Auf dem iPhone, im Speicher der Web-App. Nur mit Familien-Code zusätzlich auf d
   - `logic.js` rechnet und speichert, `app.js` ist die Oberfläche, `sw.js` sorgt für Offline-Betrieb und Updates
   - `abgleich.js` gleicht mit dem Familien-Server ab, `qr.js` zeichnet QR-Codes, `auswertung.*` ist die Auswertungsseite
   - `mitmachen.html` entsteht automatisch aus `index.html` (Ziel der Einladung), nie von Hand ändern
+  - `anleitung.js` erkennt Handy und Browser und zeichnet die passende Anleitung mit Bildern (iPhone: Safari je iOS-Fassung, Chrome, andere; iPad; Android: Chrome, Samsung, andere). Ändert ein Hersteller seine Knöpfe, nur hier anpassen.
 - `server/` – Familien-Server (Node mit eingebautem SQLite, keine fremden Pakete)
   - `server.mjs` – Dienst und Befehle: `familie "Name"`, `familien`, `namen <Nr> "Mama, Papa, Oma"`, `codes-neu <Nr>`, `zurueckholen <Datei>`
   - `Dockerfile`, `compose.yaml` – so läuft er auf dem Server. Der Ordner `daten` muss dem Dienst gehören (Befehl steht in `compose.yaml`).

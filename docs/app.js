@@ -2,9 +2,9 @@
 (function () {
   'use strict';
 
-  var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR;
-  var VERSION = '1.3.0';
-  var BUILD = '1.3.0-6bec07a3';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
+  var VERSION = '1.3.1';
+  var BUILD = '1.3.1-cadc6b5d';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -18,7 +18,7 @@
   function sameBuild() {
     var css = '';
     try { css = getComputedStyle(document.documentElement).getPropertyValue('--fassung').replace(/["'\s]/g, ''); } catch (e) { css = ''; }
-    return !!L && !!G && !!Q && !!BUILD && L.BUILD === BUILD && G.BUILD === BUILD && Q.BUILD === BUILD && css === BUILD &&
+    return !!L && !!G && !!Q && !!A && !!BUILD && L.BUILD === BUILD && G.BUILD === BUILD && Q.BUILD === BUILD && A.BUILD === BUILD && css === BUILD &&
       document.documentElement.getAttribute('data-fassung') === BUILD;
   }
 
@@ -1337,7 +1337,10 @@
       syncFailAt = 0;
       closeDialog($('dlg-join'));
       refresh();
-      syncNow().then(function (x) { toast(x && !x.ok ? 'Verbunden – die Einträge kommen gleich.' : 'Verbunden als ' + name); });
+      syncNow().then(function (x) {
+        toast(x && !x.ok ? 'Verbunden – die Einträge kommen gleich.' : 'Verbunden als ' + name);
+        offerGuide();
+      });
     });
   }
 
@@ -1398,17 +1401,20 @@
   function checkInvite() {
     var m = (onInvitePage ? /^#(.+)$/ : /^#mitmachen=(.+)$/).exec(location.hash || '');
     joinCode = m ? G.normCode(m[1]) : '';
-    if (!joinCode || !store) return;
+    if (!store) return;
+    if (!joinCode) {
+      // Hat das neue Symbol den Code nicht mitgebracht (manche Browser kürzen die Adresse), fragt die App danach
+      if (onInvitePage && isStandalone() && !fam && !hasData()) {
+        openJoin('');
+        setNote('join-note', 'Füge hier den Familien-Code aus deiner Einladung ein.', false);
+      }
+      return;
+    }
     var done = '';
     try { done = store.getItem(INVITE_KEY) || ''; } catch (e) { done = ''; }
     if (done === joinCode || (fam && fam.code === joinCode)) return;
     if (isIOS() && !isStandalone()) {
-      setText($('install-title'), 'Du bist eingeladen, mit einzutragen');
-      setText($('install-why'), 'Leg die App zuerst auf deinen Home-Bildschirm:');
-      setText($('install-last'), 'Öffne das neue Symbol und wähle, wer du bist. Fertig.');
-      setText($('install-continue'), 'Lieber im Browser öffnen');
-      show($('install-note'), false);
-      show($('install'), true);
+      showGuide('einladung');
       inviteWaiting = true;
       return;   // nach „Lieber im Browser öffnen“ geht es weiter
     }
@@ -1571,10 +1577,8 @@
 
   /* ---------- Home-Bildschirm ---------- */
 
-  function isIOS() {
-    var ua = navigator.userAgent || '';
-    return /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  }
+  function isIOS() { return A.detect(navigator).os === 'ios'; }
+  function isAndroid() { return A.detect(navigator).os === 'android'; }
 
   function isStandalone() {
     if (window.navigator.standalone === true) return true;
@@ -1585,12 +1589,94 @@
     }
   }
 
+  /* Die bebilderte Anleitung (anleitung.js) in drei Lagen:
+     „einladung“  am iPhone, bevor man sich verbindet (das neue Symbol hat einen eigenen Speicher)
+     „verbunden“  an Android, gleich nach dem Verbinden (App und Browser teilen sich dort den Speicher)
+     „allgemein“  sonst, auch über den Hinweis oben auf der Seite */
+  var TIP_KEY = 'stillen.anleitung.v1';
+  var guideKind = 'allgemein', installEvent = null;
+
+  function showGuide(kind) {
+    guideKind = kind;
+    renderGuide();
+    show($('install'), true);
+    $('install').scrollTop = 0;
+  }
+
+  function renderGuide() {
+    var w = A.detect(navigator), android = w.os === 'android', inApp = w.browser === 'inapp';
+    var oneTap = android && !!installEvent;
+    var p = A.plan(w, { invited: guideKind === 'einladung', button: oneTap });
+    var place = android ? 'Startbildschirm' : 'Home-Bildschirm';
+    var how = inApp ? '' : ' So geht es ' + (p.name ? 'in ' + p.name : 'hier') + ':';
+    setText($('install-title'), guideKind === 'einladung' ? 'Du bist eingeladen' : guideKind === 'verbunden' ? 'Fast fertig' : 'Stillen auf den ' + place);
+    setText($('install-why'), (guideKind === 'einladung' ? 'Leg dir Stillen auf den ' + place + ', dann kannst du mit eintragen.'
+      : guideKind === 'verbunden' ? 'Du bist als ' + fam.name + ' verbunden. Leg dir Stillen noch auf den ' + place + ', dann ist es mit einem Tipp da.'
+      : fam || android ? 'Dann ist die App mit einem Tipp da.'
+      : 'So bleiben die Einträge dauerhaft gespeichert, und die App ist mit einem Tipp da.') + how);
+    var now = $('install-now');
+    $('guide').parentNode.insertBefore(now, $('install-code'));   // aus dem alten ersten Schritt herausnehmen
+    A.render($('guide'), p, location.host, now);
+    show(now, oneTap);
+    show($('install-code'), guideKind === 'einladung' && w.browser !== 'safari' && !inApp);
+    setText($('install-copy'), 'Code kopieren');
+    setText($('install-continue'), guideKind === 'einladung' ? 'Lieber im Browser öffnen' : guideKind === 'verbunden' ? 'Später'
+      : fam || android ? 'Weiter im Browser' : 'Erst mal im Browser ausprobieren');
+    show($('install-note'), guideKind === 'allgemein' && !fam && !android);
+  }
+
+  function onInstallContinue() {
+    try {
+      window.sessionStorage.setItem('stillen.browser', '1');
+      if (guideKind === 'verbunden') window.localStorage.setItem(TIP_KEY, '1');
+    } catch (e) { /* egal */ }
+    show($('install'), false);
+    show($('install-banner'), true);
+    if (inviteWaiting) {
+      inviteWaiting = false;
+      openJoin(joinCode);
+    }
+  }
+
+  // An Android genügt oft ein Tipp auf den eigenen Knopf, der Browser fragt dann selbst nach
+  function onInstallNow() {
+    var ev = installEvent;
+    if (!ev) return;
+    installEvent = null;   // lässt sich nur einmal benutzen
+    ev.prompt();
+    Promise.resolve(ev.userChoice).then(function (r) { if (!r || r.outcome !== 'accepted') renderGuide(); }, renderGuide);
+  }
+
+  function onInstalled() {
+    installEvent = null;
+    show($('install'), false);
+    show($('install-banner'), false);
+    toast('Stillen liegt jetzt auf deinem Startbildschirm');
+  }
+
+  function onCopyCode() {
+    var code = G.showCode(joinCode);
+    (navigator.clipboard ? navigator.clipboard.writeText(code) : Promise.reject()).then(function () {
+      setText($('install-copy'), 'Kopiert');
+    }, function () { setText($('install-copy'), code); });
+  }
+
+  // Nach dem Verbinden an Android: einmal zeigen, wie die App auf den Startbildschirm kommt
+  function offerGuide() {
+    var seen = true;
+    try { seen = window.localStorage.getItem(TIP_KEY) === '1'; } catch (e) { seen = true; }
+    if (isAndroid() && !isStandalone() && !seen) showGuide('verbunden');
+  }
+
   function setupInstall() {
-    if (!isIOS() || isStandalone()) return;
-    var dismissed = false;
-    try { dismissed = window.sessionStorage.getItem('stillen.browser') === '1'; } catch (e) { dismissed = false; }
-    show($('install'), !dismissed);
-    show($('install-banner'), dismissed);
+    var os = A.detect(navigator).os;
+    if (!os || isStandalone()) return;
+    setText($('install-banner'), 'Tipp: Stillen als App auf den ' + (os === 'android' ? 'Startbildschirm' : 'Home-Bildschirm') + ' legen');
+    // Mit Familien-Code liegt alles auf dem Server, da stört die Anleitung bei jedem Öffnen nur
+    var quiet = os === 'android' || !!fam;
+    try { quiet = quiet || window.sessionStorage.getItem('stillen.browser') === '1'; } catch (e) { /* dann eben zeigen */ }
+    if (!quiet) showGuide('allgemein');
+    show($('install-banner'), quiet);
   }
 
   /* ---------- Offline-Helfer und Updates ----------
@@ -1774,16 +1860,17 @@
     $('dlg-settings').addEventListener('click', closeOnBackdrop);
     $('dlg-settings').addEventListener('close', afterDialogClosed);
 
-    $('install-continue').addEventListener('click', function () {
-      try { window.sessionStorage.setItem('stillen.browser', '1'); } catch (e) { /* egal */ }
-      show($('install'), false);
-      show($('install-banner'), true);
-      if (inviteWaiting) {
-        inviteWaiting = false;
-        openJoin(joinCode);
-      }
+    $('install-continue').addEventListener('click', onInstallContinue);
+    $('install-now').addEventListener('click', onInstallNow);
+    $('install-copy').addEventListener('click', onCopyCode);
+    $('install-banner').addEventListener('click', function () { showGuide('allgemein'); });
+    window.addEventListener('beforeinstallprompt', function (ev) {
+      if (!isAndroid()) return;   // am Computer macht der Browser das selbst
+      ev.preventDefault();
+      installEvent = ev;
+      if (!$('install').hidden) renderGuide();
     });
-    $('install-banner').addEventListener('click', function () { show($('install'), true); });
+    window.addEventListener('appinstalled', onInstalled);
 
     document.addEventListener('visibilitychange', onShow);
     window.addEventListener('pageshow', onShow);

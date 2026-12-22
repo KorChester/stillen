@@ -15,7 +15,7 @@
   --toast-accent: #f3a58f;
   --toast-edge: transparent;
   --chip-edge: rgba(120, 60, 40, 0.16);
-  --fassung: "1.3.0-6bec07a3";
+  --fassung: "1.3.1-cadc6b5d";
   --side-l: max(16px, env(safe-area-inset-left));
   --side-r: max(16px, env(safe-area-inset-right));
   /* Fenster von unten: höchstens 560 px breit und mittig. Der Abstand zur Aussparung (Handy quer)
@@ -409,14 +409,117 @@ svg .fill { fill: currentColor; stroke: none; }
   -webkit-user-select: none;
   user-select: none;
 }
-.install-inner { display: flex; flex-direction: column; gap: 18px; max-width: 440px; margin: 0 auto; }
-.install-icon { width: 76px; height: 76px; border-radius: 18px; }
-.install h2 { font-size: 26px; font-weight: 700; line-height: 1.2; }
-.steps { display: grid; gap: 12px; padding-left: 1.3em; }
-.steps li { padding-left: 4px; }
-.share { color: var(--link); font-weight: 600; white-space: nowrap; }
-.share svg { margin-right: 3px; vertical-align: -3px; }
-.install-note { font-size: 14px; color: var(--muted); }
+.install-inner { display: flex; flex-direction: column; gap: 20px; max-width: 440px; margin: 0 auto; }
+.install-head { display: flex; align-items: center; gap: 14px; }
+.install-icon { flex: none; width: 60px; height: 60px; border-radius: 15px; }
+.install h2 { font-size: 26px; font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; }
+.install-note { font-size: 15px; color: var(--muted); }
+#install-code { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; }
+#install-copy { margin-left: -8px; }
+
+/* Schritte: Nummer, ein kurzer Satz, darunter das Bild mit der Stelle zum Tippen */
+.guide { display: grid; gap: 30px; margin: 6px 0; padding: 0; list-style: none; }
+.guide li { display: grid; gap: 12px; }
+.say { display: flex; gap: 12px; align-items: flex-start; font-size: 18px; line-height: 1.4; }
+.num { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 15px; font-weight: 700; }
+.say b { font-weight: 700; }
+.aside { font-size: 15px; color: var(--muted); }
+.inline-ico { display: inline-grid; place-items: center; width: 28px; height: 28px; margin: -3px 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); vertical-align: middle; }
+.inline-ico .ico { width: 18px; height: 18px; }
+
+/* Die Bilder: Ausschnitte vom Handy, hell oder dunkel wie das Handy selbst */
+.guide { --p-back: #ede3dc; --p-frame: #3b3230; --p-screen: #ffffff; --p-soft: #ece6e1; --p-panel: #f4f0ed; --p-ink: #221b18; --p-sub: #6f645e; --p-blue: #0068d9; --p-green: #2fa84f; }
+@media (prefers-color-scheme: dark) {
+  .guide { --p-back: #221d1d; --p-frame: #6b5f5b; --p-screen: #0d0b0b; --p-soft: #2e2928; --p-panel: #231f1e; --p-ink: #f2ebe7; --p-sub: #a89b94; --p-blue: #3d8ff0; --p-green: #35b557; }
+}
+.pic { position: relative; display: block; height: 136px; overflow: hidden; border-radius: 20px; background: var(--p-back); color: var(--p-ink); font-size: 14px; line-height: 1.25; }
+.pic .ico { display: block; width: 20px; height: 20px; }
+.p-phone { position: absolute; left: 50%; display: flex; flex-direction: column; width: min(312px, calc(100% - 24px)); transform: translateX(-50%); border: 3px solid var(--p-frame); background: var(--p-screen); }
+.oben .p-phone { top: 14px; bottom: -40px; gap: 12px; padding: 0 12px; border-bottom: 0; border-radius: 34px 34px 0 0; }
+.unten .p-phone { top: -40px; bottom: 14px; gap: 12px; justify-content: flex-end; padding: 0 12px 14px; border-top: 0; border-radius: 0 0 34px 34px; }
+.mitte .p-phone { top: 0; bottom: 0; justify-content: center; padding: 0 12px; border-top: 0; border-bottom: 0; }
+.breit .p-phone { width: calc(100% - 24px); border-radius: 22px 22px 0 0; padding-top: 12px; }
+.p-lines, .p-four, .p-names, .p-home, .p-bar, .p-tools, .p-addr, .p-row, .p-head, .p-foot, .p-status, .p-act { display: flex; }
+.p-lines { flex-direction: column; gap: 9px; padding: 0 6px; }
+.p-line { display: block; height: 9px; border-radius: 5px; background: var(--p-soft); }
+.p-lines .p-line:last-child { width: 62%; }
+.p-gap { flex: 1 1 auto; }
+
+.p-status { align-items: center; justify-content: space-between; height: 26px; margin-bottom: -4px; padding: 6px 12px 0; }
+.p-time { width: 40px; font-size: 12px; font-weight: 600; }
+.p-island { width: 74px; height: 18px; border-radius: 9px; background: var(--p-frame); }
+.p-battery { width: 22px; height: 11px; margin-left: 18px; border: 2px solid var(--p-sub); border-radius: 4px; }
+
+.p-bar { align-items: center; gap: 10px; }
+.p-round { display: grid; flex: none; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: var(--p-panel); }
+.p-addr { flex: 1 1 0; align-items: center; justify-content: space-between; min-width: 0; height: 38px; padding: 0 8px; border-radius: 19px; background: var(--p-panel); }
+.p-host { flex: 1 1 0; min-width: 0; overflow: hidden; font-size: 13px; text-align: center; white-space: nowrap; text-overflow: ellipsis; }
+.p-key { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 8px; }
+.p-tools { align-items: center; justify-content: space-between; padding: 0 6px; }
+.dim { color: var(--p-sub); opacity: 0.6; }
+
+.p-menu, .p-sheet, .p-ask { display: flex; flex-direction: column; border-radius: 18px; background: var(--p-panel); }
+.p-menu { width: 74%; padding: 4px 8px; }
+.p-menu.rechts { align-self: flex-end; }
+.p-menu.weit { width: 100%; }
+.p-sheet { padding: 4px 10px; }
+.unten .p-sheet { margin: 0 -4px; padding: 14px 8px 10px; border-radius: 22px; }
+.p-row { position: relative; align-items: center; gap: 12px; min-height: 38px; padding: 0 8px; border-radius: 10px; }
+.p-row.right { flex-direction: row-reverse; justify-content: space-between; }
+.p-label { font-size: 15px; font-weight: 600; }
+.p-row > .p-label { white-space: nowrap; }
+.weit .p-row { gap: 9px; }
+.weit .p-label { font-size: 13.5px; }
+.blind .p-dot { width: 18px; height: 18px; border-radius: 6px; background: var(--p-soft); }
+.blind .p-line { width: 46%; }
+.blind + .blind .p-line { width: 34%; }
+
+.p-four { justify-content: space-between; }
+.p-act { flex: 1 1 0; flex-direction: column; align-items: center; gap: 8px; }
+.p-disc { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--p-soft); }
+.p-act .p-line { width: 40px; }
+.p-cap { font-size: 12px; font-weight: 600; white-space: nowrap; }
+
+.p-head { align-items: center; padding: 4px 0; }
+.p-blue { position: relative; padding: 8px 14px; border-radius: 18px; background: var(--p-blue); color: #ffffff; font-size: 14px; font-weight: 700; }
+@media (prefers-color-scheme: dark) { .p-blue { color: #06101c; } }
+.p-link { position: relative; padding: 6px 8px; border-radius: 10px; color: var(--p-blue); font-size: 14px; }
+.p-link.strong { font-weight: 700; }
+.p-app { display: block; width: 32px; height: 32px; border-radius: 8px; }
+.p-switch { position: relative; width: 44px; height: 26px; border-radius: 13px; background: var(--p-green); }
+.p-switch::after { content: ""; position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; background: #ffffff; }
+.p-ask { gap: 4px; padding: 12px 12px 10px; }
+.p-foot { align-items: center; gap: 10px; }
+
+.p-home { align-items: center; justify-content: space-evenly; }
+.p-tile { width: 52px; height: 52px; border-radius: 13px; background: var(--p-soft); }
+.p-tile.mine { height: auto; background: none; text-align: center; }
+.p-tile .p-app { width: 52px; height: 52px; border-radius: 13px; }
+.p-tile .p-cap { display: block; margin-top: 5px; font-size: 13px; }
+.pic .p-arrow { align-self: center; width: 26px; height: 26px; color: var(--p-sub); }
+.p-names { flex-wrap: wrap; gap: 7px; width: 142px; }
+.p-name { padding: 7px 12px; border: 1px solid var(--p-soft); border-radius: 16px; font-size: 13px; font-weight: 600; }
+.p-name.on { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+
+/* Schmale Handys: das ganze Bild etwas kleiner, statt Beschriftungen umzubrechen */
+@media (max-width: 371px) { .pic { zoom: 0.82; } }
+
+/* Hier tippen: Ring und Finger */
+.hit { position: relative; }
+.hit::after { content: ""; position: absolute; inset: -5px; border: 3px solid var(--accent); border-radius: 14px; animation: hier 1.8s ease-out infinite; }
+.p-round.hit::after, .p-disc.hit::after { border-radius: 50%; }
+.p-blue.hit::after { border-radius: 23px; }
+.p-row.hit::after { inset: 0 -3px; }
+.p-tile.hit::after { inset: -6px -6px -4px; border-radius: 19px; }
+.pic .hand { position: absolute; z-index: 1; top: 56%; left: 56%; width: 32px; height: 32px; fill: #ffffff; stroke: #2a2220; stroke-width: 1.6; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.28)); }
+.p-row > .hand { top: 56%; right: 6px; left: auto; }
+.p-row.right > .hand { right: 40px; }
+.weit .p-row > .hand { top: 74%; }
+.p-disc > .hand { top: 38%; left: 62%; }
+.p-blue > .hand, .p-link > .hand { top: 70%; left: 62%; }
+.p-tile > .hand { top: 38%; left: 62%; }
+@keyframes hier { 0% { box-shadow: 0 0 0 0 rgba(181, 83, 61, 0.5); } 70%, 100% { box-shadow: 0 0 0 10px rgba(181, 83, 61, 0); } }
+@media (prefers-reduced-motion: reduce) { .hit::after { animation: none; } }
 
 /* ---------- Fenster von unten ---------- */
 

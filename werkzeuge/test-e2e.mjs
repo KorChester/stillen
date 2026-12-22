@@ -316,7 +316,7 @@ test('Erster Start: leere App, alle Dateien im Offline-Speicher', async () => {
       await new Promise((r) => setTimeout(r, 100));
     }
     return [];`);
-  assert.deepEqual(cached, ['abgleich.js', 'app.css', 'app.js', 'auswertung.css', 'auswertung.html', 'auswertung.js', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'index.html', 'logic.js', 'manifest.webmanifest', 'mitmachen.html', 'qr.js']);
+  assert.deepEqual(cached, ['abgleich.js', 'anleitung.js', 'app.css', 'app.js', 'auswertung.css', 'auswertung.html', 'auswertung.js', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'index.html', 'logic.js', 'manifest.webmanifest', 'mitmachen.html', 'qr.js']);
 });
 
 test('Stillen: Start, Seite, Neuladen, Stopp, Rückgängig', async () => {
@@ -1502,7 +1502,7 @@ test('Sicherung erstellen und einlesen', async () => {
   await A.tap('#btn-settings');
   assert.equal(await A.txt('#info-count'), '3 Stillzeiten · 2 Windeln · 2 Mal Pre-Milch seit 18. Dez. 2026');
   assert.equal(await A.txt('#info-backup'), 'Zuletzt gesichert: noch nie');
-  assert.match(await A.txt('#info-version'), /^Version 1\.3\.0/);
+  assert.match(await A.txt('#info-version'), /^Version \d+\.\d+\.\d+-[0-9a-f]{8}$/);
   await A.js(`window.__dl = null;
     URL.createObjectURL = (b) => { window.__blob = b; return 'blob:qa'; };
     HTMLAnchorElement.prototype.click = function () { window.__dl = this.download; };`);
@@ -1923,7 +1923,7 @@ const CONTRAST = `
   const bgOf = (el) => { for (let n = el; n; n = n.parentElement) { const c = parse(getComputedStyle(n).backgroundColor); if (c && c.a > 0.99) return c.rgb; } return parse(getComputedStyle(document.documentElement).backgroundColor).rgb; };
   const out = [];
   const seen = new Set();
-  for (const el of document.querySelectorAll('.app *, .bar *, .toast *, dialog[open] *')) {
+  for (const el of document.querySelectorAll('.app *, .bar *, .toast *, .install:not([hidden]) *, dialog[open] *')) {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) continue;
     const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
@@ -2337,7 +2337,9 @@ test('Familie: Einladung am iPhone – Anleitung, neues Symbol, Name wählen; wo
     await go(invite);
     await B.ready();
     assert.equal(await B.shown('#install'), true, 'zuerst die Anleitung');
-    assert.equal(await B.txt('#install-title'), 'Du bist eingeladen, mit einzutragen');
+    assert.equal(await B.txt('#install-title'), 'Du bist eingeladen');
+    assert.match(await B.txt('#install-why'), /So geht es in Safari:$/);
+    assert.equal(await B.shown('#install-code'), false, 'in Safari bringt das Symbol den Code sicher mit');
     assert.equal(await B.openDialog(), '');
     assert.equal(await B.js(`return document.querySelectorAll('link[rel="manifest"]').length;`), 0);
     assert.equal(await B.js('return location.hash;'), '#' + f.code);
@@ -2348,6 +2350,24 @@ test('Familie: Einladung am iPhone – Anleitung, neues Symbol, Name wählen; wo
     await B.tap('#install-continue');
     await until('auch im Browser muss es gehen', async () => (await B.openDialog()) === 'dlg-join');
     assert.equal(await B.shown('#install'), false, 'keine zweite Anleitung davor');
+    // im Browser verbunden: beim nächsten Öffnen steht nicht wieder die Anleitung davor, nur ein Hinweis
+    await sleep(650);
+    await B.tap('#join-form [data-name="Oma"]');
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.txt('#family-line')) === 'Gemeinsames Tagebuch · Oma');
+    await B.js('sessionStorage.clear();');
+    await go(invite); await B.ready();
+    assert.deepEqual([await B.shown('#install'), await B.shown('#install-banner'), await B.openDialog()], [false, true, '']);
+    await B.tap('#install-banner');
+    assert.deepEqual([await B.txt('#install-title'), await B.txt('#install-continue'), await B.shown('#install-note')], ['Stillen auf den Home-Bildschirm', 'Weiter im Browser', false]);
+    await B.tap('#install-continue');
+    // ein Symbol, das den Code verloren hat: Die App fragt danach, statt einfach leer zu sein
+    const lost = await B.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'standalone', { get: () => true });` });
+    await B.js('localStorage.clear(); sessionStorage.clear();');
+    await go(OMA + 'mitmachen.html'); await B.ready();
+    assert.deepEqual([await B.openDialog(), await B.val('#join-code')], ['dlg-join', '']);
+    assert.match(await B.txt('#join-note'), /Familien-Code aus deiner Einladung/);
+    await B.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: lost.identifier });
     // so startet das neue Symbol: gleiche Adresse, eigener leerer Speicher, als App
     const { identifier } = await B.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'standalone', { get: () => true });` });
     await B.js('localStorage.clear(); sessionStorage.clear();');
@@ -2378,6 +2398,133 @@ test('Familie: Einladung am iPhone – Anleitung, neues Symbol, Name wählen; wo
     B.problems = B.problems.filter((x) => !/ 401 /.test(x));
     assert.deepEqual(B.problems, []);
   } finally { await closeTab(B); }
+});
+
+const HANDYS = {
+  'iPhone, Safari 27': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1', 6, 'Safari'],
+  'iPhone, Safari 26': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1', 6, 'Safari'],
+  'iPhone, Safari 17': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1', 4, 'Safari'],
+  'iPhone, Chrome': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1', 5, 'Chrome'],
+  'iPhone, Firefox': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/145.0 Mobile/15E148 Safari/605.1.15', 5, 'Firefox'],
+  'iPhone, Instagram': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 400.0.0', 1, ''],
+  'iPad, Chrome': ['iPad', 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1', 5, 'Chrome'],
+  'Android, Chrome': ['Linux armv81', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36', 4, 'Chrome'],
+  'Android, Samsung': ['Linux armv81', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/29.0 Chrome/136.0.0.0 Mobile Safari/537.36', 4, 'Samsung Internet']
+};
+// Der echte „Installieren“-Vorschlag von Chrome käme im Test zu zufälligen Zeiten; hier zählen nur nachgestellte
+const NO_REAL_PROMPT = `window.addEventListener('beforeinstallprompt', (e) => { if (e.isTrusted) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);`;
+
+test('Anleitung: je Handy und Browser die passenden Schritte mit Bildern, nichts abgeschnitten, gut lesbar', async () => {
+  const f = newFamily(), found = [];
+  const LOOK = `
+    const out = [], g = document.getElementById('install');
+    if (g.scrollWidth > innerWidth || document.documentElement.scrollWidth > innerWidth) out.push('breiter als der Bildschirm');
+    document.querySelectorAll('.guide li').forEach((li, n) => {
+      const pic = li.querySelector('.pic'), step = 'Schritt ' + (n + 1);
+      if (!li.querySelector('.say').textContent.trim() || !pic) { out.push(step + ': Text oder Bild fehlt'); return; }
+      const hits = pic.querySelectorAll('.hit'), p = pic.getBoundingClientRect(), ph = pic.querySelector('.p-phone').getBoundingClientRect();
+      if (hits.length !== 1) { out.push(step + ': ' + hits.length + ' Stellen zum Tippen'); return; }
+      const h = hits[0].getBoundingClientRect();
+      if (h.width < 12 || h.left < p.left || h.right > p.right || h.top < p.top - 1 || h.bottom > p.bottom + 1) out.push(step + ': Ring nicht ganz im Bild');
+      const finger = pic.querySelector('.hand').getBoundingClientRect();
+      if (finger.right > p.right + 1 || finger.bottom > p.bottom + 1 || finger.left < h.left) out.push(step + ': Finger nicht ganz im Bild');
+      for (const t of pic.querySelectorAll('.p-label, .p-cap, .p-name, .p-blue, .p-link, .p-host, .p-time')) {
+        if (t.className === 'p-host' && pic.classList.contains('breit') && innerWidth < 700) continue;   // so schmal ist kein iPad
+        const range = document.createRange(); range.selectNodeContents([...t.childNodes].find((x) => x.nodeType === 3)); const r = range.getBoundingClientRect(), b = t.getBoundingClientRect();
+        if (r.width > b.width + 1.5 || r.left < ph.left || r.right > ph.right || r.height > parseFloat(getComputedStyle(t).fontSize) * 2.2) out.push(step + ': Beschriftung passt nicht: ' + t.textContent.trim());
+      }
+    });
+    g.scrollTop = g.scrollHeight;
+    const c = document.getElementById('install-continue').getBoundingClientRect();
+    if (c.bottom > innerHeight || c.height < 44) out.push('letzter Knopf nicht erreichbar');
+    g.scrollTop = 0;
+    return out;`;
+  const T = await Tab.open();
+  await T.send('Page.addScriptToEvaluateOnNewDocument', { source: NO_REAL_PROMPT });
+  try {
+    for (const [name, [platform, userAgent, steps, browser]] of Object.entries(HANDYS)) {
+      const android = /^Android/.test(name);
+      await T.send('Emulation.setUserAgentOverride', { userAgent, platform });
+      await T.viewport(375, 812);
+      await T.send('Page.navigate', { url: 'about:blank' });
+      await T.send('Page.navigate', { url: android ? GAST : OMA + 'mitmachen.html#' + f.code });
+      await sleep(200); await T.ready();
+      if (android) { assert.equal(await T.shown('#install'), false, name); assert.match(await T.txt('#install-banner'), /Startbildschirm/); await T.tap('#install-banner'); }
+      assert.equal(await T.shown('#install'), true, name);
+      assert.equal((await T.all('.guide li')).length, steps, name);
+      assert.equal((await T.txt('#install-why')).endsWith(browser ? `So geht es in ${browser}:` : 'mit eintragen.'), true, name + ': ' + await T.txt('#install-why'));
+      assert.equal(await T.shown('#install-code'), /Chrome|Firefox/.test(name) && !android, name);
+      for (const scheme of ['light', 'dark']) {
+        await T.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+        for (const [w, h] of [[320, 568], [375, 667], [390, 844], [430, 932], [667, 375], [820, 1180]]) {
+          await T.viewport(w, h);
+          for (const m of await T.js(LOOK)) found.push(`${name}, ${scheme}, ${w}×${h}: ${m}`);
+        }
+        for (const m of await T.js(CONTRAST)) found.push(`${name}, ${scheme}: Kontrast ${m}`);
+      }
+    }
+    assert.deepEqual(T.problems, []);
+  } finally { await closeTab(T); }
+  assert.deepEqual([...new Set(found)], []);
+});
+
+test('Anleitung an Android: nach dem Verbinden, mit eigenem Knopf; „Später“ gilt dauerhaft', async () => {
+  const f = newFamily(), T = await Tab.open();
+  const go = async (url) => { await T.js('window.__alt = true;').catch(() => {}); await T.send('Page.navigate', { url: 'about:blank' }); await T.send('Page.navigate', { url }); await sleep(250); await T.ready(); };
+  const offer = (outcome) => T.js(`const e = new Event('beforeinstallprompt', { cancelable: true }); e.prompt = () => { window.__gefragt = (window.__gefragt || 0) + 1; }; e.userChoice = Promise.resolve({ outcome: '${outcome}' }); window.dispatchEvent(e); return e.defaultPrevented;`);
+  const pics = () => T.js(`return [...document.querySelectorAll('.guide li')].map((li) => (li.querySelector('#install-now') ? 'Knopf' : li.querySelector('.p-label') ? li.querySelector('.hit').textContent.trim() : li.querySelector('.hit').className.split(' ')[0])).join(' | ');`);
+  try {
+    await T.send('Page.addScriptToEvaluateOnNewDocument', { source: NO_REAL_PROMPT });
+    await T.send('Emulation.setUserAgentOverride', { userAgent: HANDYS['Android, Chrome'][1], platform: 'Linux armv81' });
+    await go(GAST); await T.js('localStorage.clear(); sessionStorage.clear();');
+    await go(GAST + 'mitmachen.html#' + f.code);
+    assert.deepEqual([await T.openDialog(), await T.shown('#install')], ['dlg-join', false], 'zuerst der Name');
+    await sleep(650);
+    await T.tap('#join-form [data-name="Opa"]');
+    await T.tap('#join-save');
+    await until('Anleitung fehlt', async () => T.shown('#install'));
+    assert.deepEqual([await T.txt('#install-title'), await T.txt('#install-continue'), await T.shown('#install-now')], ['Fast fertig', 'Später', false]);
+    assert.match(await T.txt('#install-why'), /^Du bist als Opa verbunden\./);
+    assert.equal(await pics(), 'p-key | Zum Startbildschirm hinzufügen | Installieren | p-tile');
+    // Bietet der Browser es selbst an, genügt ein Knopf
+    assert.equal(await offer('dismissed'), true);
+    assert.equal(await pics(), 'Knopf | Installieren | p-tile');
+    await T.tap('#install-now');
+    assert.equal(await T.js('return window.__gefragt;'), 1);
+    await until('nach dem Ablehnen wieder die Schritte', async () => (await pics()).startsWith('p-key'));
+    assert.equal(await T.shown('#install-now'), false);
+    // „Später“: kommt nicht wieder, oben bleibt ein Hinweis
+    await T.tap('#install-continue');
+    assert.deepEqual([await T.shown('#install'), await T.shown('#install-banner')], [false, true]);
+    await T.js('sessionStorage.clear();');
+    await go(GAST);
+    assert.deepEqual([await T.shown('#install'), await T.shown('#install-banner'), await T.txt('#family-line')], [false, true, 'Gemeinsames Tagebuch · Opa']);
+    // doch noch hinzufügen
+    await offer('accepted');
+    await T.tap('#install-banner');
+    assert.equal(await T.txt('#install-title'), 'Stillen auf den Startbildschirm');
+    await T.tap('#install-now');
+    await T.js(`window.dispatchEvent(new Event('appinstalled'));`);
+    assert.deepEqual([await T.shown('#install'), await T.shown('#install-banner'), await T.txt('#toast-text')], [false, false, 'Stillen liegt jetzt auf deinem Startbildschirm']);
+    // als App geöffnet: weder Anleitung noch Hinweis, weiter verbunden
+    await T.send('Page.addScriptToEvaluateOnNewDocument', { source: `const m = window.matchMedia; window.matchMedia = (q) => (/standalone/.test(q) ? { matches: true, addEventListener() {} } : m.call(window, q));` });
+    await go(GAST);
+    assert.deepEqual([await T.shown('#install'), await T.shown('#install-banner'), await T.txt('#family-line')], [false, false, 'Gemeinsames Tagebuch · Opa']);
+    assert.deepEqual(T.problems, []);
+  } finally { await closeTab(T); }
+});
+
+test('Anleitung in Chrome am iPhone: Code lässt sich kopieren', async () => {
+  const f = newFamily(), T = await Tab.open();
+  try {
+    await T.send('Emulation.setUserAgentOverride', { userAgent: HANDYS['iPhone, Chrome'][1], platform: 'iPhone' });
+    await T.send('Page.navigate', { url: OMA + 'mitmachen.html#' + f.code });
+    await sleep(250); await T.ready();
+    assert.equal(await T.txt('#install-copy'), 'Code kopieren');
+    await T.tap('#install-copy');
+    await until('kopiert nicht', async () => ['Kopiert', f.code].includes(await T.txt('#install-copy')));
+    assert.deepEqual(T.problems, []);
+  } finally { await closeTab(T); }
 });
 
 test('Familie: neue Codes für dasselbe Tagebuch; Wechsel in ein anderes vermischt nichts', async () => {
@@ -3121,7 +3268,7 @@ async function waitFor(url, what) {
 }
 
 // Verteilt die Tests so, dass alle Teile etwa gleich lange brauchen. Grobe Dauer in Sekunden, wo sie über 10 liegt:
-const DAUER = { 'Familie: Einladung': 5, 'Familie': 20, 'Auswertung über': 16, 'Auswertung': 6, 'Doppeltipps': 42, 'Lesbarkeit': 38, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 32, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
+const DAUER = { 'Anleitung: je': 20, 'Anleitung an': 9, 'Familie: Einladung': 9, 'Familie': 20, 'Auswertung über': 16, 'Auswertung': 6, 'Doppeltipps': 42, 'Lesbarkeit': 38, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 32, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
 function teil(list) {
   const cost = (t) => { const k = Object.keys(DAUER).find((n) => t.name.startsWith(n)); return k ? DAUER[k] : 6; };
   const parts = Array.from({ length: TEIL[1] }, () => ({ sum: 0, set: new Set() }));
