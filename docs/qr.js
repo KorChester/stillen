@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.2-8a8e51f4';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.3-80a176e8';   // setzt werkzeuge/version.mjs
 
   // Größe → [Prüfzeichen je Block, Anzahl Blöcke, Datenzeichen je Block]
   var SIZES = [null, [10, 1, 16], [16, 1, 28], [26, 1, 44], [18, 2, 32], [24, 2, 43], [16, 4, 27]];
@@ -151,8 +151,10 @@
     el.setAttribute('shape-rendering', 'crispEdges');
     var bg = document.createElementNS(NS, 'rect');
     bg.setAttribute('width', '100%'); bg.setAttribute('height', '100%'); bg.setAttribute('fill', '#ffffff');
+    bg.setAttribute('stroke', 'none');   // sonst erbt der Code die Linien der Symbole aus app.css und wird unlesbar
     var path = document.createElementNS(NS, 'path');
     path.setAttribute('d', d); path.setAttribute('fill', '#1b1412');
+    path.setAttribute('stroke', 'none');
     el.appendChild(bg);
     el.appendChild(path);
     return el;

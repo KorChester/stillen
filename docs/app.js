@@ -3,8 +3,8 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
-  var VERSION = '1.3.2';
-  var BUILD = '1.3.2-8a8e51f4';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var VERSION = '1.3.3';
+  var BUILD = '1.3.3-80a176e8';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 

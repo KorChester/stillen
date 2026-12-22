@@ -2250,29 +2250,52 @@ test('Familie: Namen auswählen und wechseln, auch ohne Netz; Neue stehen danach
   } finally { await offline(A, false); await closeTab(B); }
 });
 
+// Der QR-Code, wie er auf dem Bildschirm steht (hell und dunkel): Jedes Feld muss eindeutig hell oder dunkel sein und zum
+// Inhalt passen, samt weißem Rand. Prüft Bildpunkte, nicht die Zeichenbefehle – sonst fällt falsches Aussehen nicht auf.
+async function qrReadable(t, text) {
+  for (const [scheme, w, h] of [['light', 375, 812], ['dark', 375, 812], ['light', 320, 568], ['dark', 812, 375]]) {
+    await t.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+    await t.viewport(w, h);
+    await sleep(120);
+    const box = await t.js(`const e = document.querySelector('#share-qr svg'); e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height };`);
+    assert.ok(box.width > 150 && Math.abs(box.width - box.height) < 1 && box.y >= 0 && box.y + box.height <= h, `${w}×${h}: ${JSON.stringify(box)}`);
+    const { data } = await t.send('Page.captureScreenshot', { format: 'png', clip: { ...box, scale: 3 } });
+    const wrong = await t.js(`
+      const want = StillenQR.matrix(${JSON.stringify(text)}), n = want.length + 8;
+      const img = new Image(); img.src = 'data:image/png;base64,${data}'; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+      const px = g.getImageData(0, 0, c.width, c.height).data, size = c.width / n;
+      const lum = (x, y) => { const i = (Math.floor(y) * c.width + Math.floor(x)) * 4; return px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11; };
+      let bad = 0;
+      for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) {
+        const dark = !!(want[r - 4] && want[r - 4][k - 4]);
+        if ([[0.5, 0.5], [0.25, 0.25], [0.75, 0.75], [0.25, 0.75], [0.75, 0.25]].some(([dx, dy]) => { const v = lum((k + dx) * size, (r + dy) * size); return dark ? v > 90 : v < 200; })) bad++;
+      }
+      return bad + ' von ' + n * n;`);
+    assert.match(wrong, /^0 von /, `QR-Code ${scheme}, ${w}×${h}: Felder falsch: ${wrong}`);
+  }
+  await t.send('Emulation.setEmulatedMedia', { features: [] });
+  await t.viewport(375, 812);
+}
+
 test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
   const f = newFamily();
   await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
   await join(A, f.code, 'Mama');
   await A.tap('#btn-settings');
   assert.match(await A.txt('#family-status'), /^Verbunden als Mama\. Abgeglichen gerade eben\.$/);
-  // zwei QR-Codes mit dem richtigen Inhalt (gelesen mit dem Leser von Chrome, wenn vorhanden)
-  const read = `const svg = document.querySelector('#share-qr svg'); if (!('BarcodeDetector' in window)) return 'kein Leser';
-    const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg).replace('<svg', '<svg width="600" height="600"'));
-    await img.decode(); const c = document.createElement('canvas'); c.width = c.height = 600; c.getContext('2d').drawImage(img, 0, 0, 600, 600);
-    const r = await new BarcodeDetector({ formats: ['qr_code'] }).detect(c); return r.length ? r[0].rawValue : 'nichts gelesen';`;
+  // zwei QR-Codes mit dem richtigen Inhalt, geprüft an dem, was wirklich auf dem Bildschirm steht
   await A.tap('#btn-invite');
   assert.equal(await A.openDialog(), 'dlg-share');
   assert.equal(await A.txt('#share-code'), f.code);
-  const one = await A.js(read);
-  assert.ok(one === 'kein Leser' || one === BASE + 'mitmachen.html#' + f.code, one);
+  await qrReadable(A, BASE + 'mitmachen.html#' + f.code);
   await A.tap('#share-close');
   await A.tap('#btn-settings');
   await A.tap('#btn-share');
   await until('zweiter QR-Code fehlt', async () => (await A.openDialog()) === 'dlg-share');
   assert.equal(await A.txt('#share-code'), f.read, 'der Ansehen-Code ist ein anderer');
-  const two = await A.js(read);
-  assert.ok(two === 'kein Leser' || two === BASE + 'auswertung.html#' + f.read, two);
+  await qrReadable(A, BASE + 'auswertung.html#' + f.read);
   await sleep(660);
   await A.tap('#share-close');
 

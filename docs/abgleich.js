@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.2-8a8e51f4';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.3-80a176e8';   // setzt werkzeuge/version.mjs
   var SERVER = 'https://stillen.physiques-unlimited.de';
   var KEY = 'stillen.familie.v1';
   var RUNNING = '_uhr';      // die laufende Uhr ist ein eigener Datensatz
