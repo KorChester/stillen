@@ -1043,11 +1043,15 @@ const PHONES = {
   chrome: [IOS('CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1'), 'iPhone', 5, ['ios', false, 'chrome', 26]],
   chrome27: [IOS('CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1', '27_2'), 'iPhone', 5, ['ios', false, 'chrome', 27]],
   chrome17: [IOS('CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1', '17_5'), 'iPhone', 5, ['ios', false, 'chrome', 17]],
-  edge: [IOS('Version/18.0 EdgiOS/143.0.3650.45 Mobile/15E148 Safari/604.1'), 'iPhone', 5, ['ios', false, 'edge', 18]],
+  chrome15: [IOS('CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1', '15_8'), 'iPhone', 5, ['ios', false, 'chrome', 15, true]],
+  chrome163: [IOS('CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1', '16_3'), 'iPhone', 5, ['ios', false, 'chrome', 16, true]],
+  chrome164: [IOS('CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1', '16_4'), 'iPhone', 5, ['ios', false, 'chrome', 16]],
+  firefox15: [IOS('FxiOS/120.0 Mobile/15E148 Safari/605.1.15', '15_7_9'), 'iPhone', 5, ['ios', false, 'firefox', 15, true]],
+  edge: [IOS('Version/18.0 EdgiOS/143.0.3650.45 Mobile/15E148 Safari/604.1'), 'iPhone', 5, ['ios', false, 'edge', 26]],
   firefox: [IOS('FxiOS/145.0 Mobile/15E148 Safari/605.1.15'), 'iPhone', 5, ['ios', false, 'firefox', 26]],
   google: [IOS('GSA/391.0.836500203 Mobile/15E148 Safari/604.1'), 'iPhone', 5, ['ios', false, 'andere', 26]],
-  instagram: [IOS('Mobile/15E148 Instagram 400.0.0.21.77 (iPhone16,1; iOS 26_1)'), 'iPhone', 5, ['ios', false, 'inapp', 26]],
-  facebook: [IOS('Mobile/15E148 [FBAN/FBIOS;FBAV/530.0.0;]'), 'iPhone', 5, ['ios', false, 'inapp', 26]],
+  instagram: [IOS('Mobile/15E148 Instagram 400.0.0.21.77 (iPhone16,1; iOS 26_1)'), 'iPhone', 5, ['ios', false, 'inapp', 26, true]],
+  facebook: [IOS('Mobile/15E148 [FBAN/FBIOS;FBAV/530.0.0;]'), 'iPhone', 5, ['ios', false, 'inapp', 26, true]],
   ipad: ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15', 'MacIntel', 5, ['ios', true, 'safari', 26]],
   ipadChrome: ['Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1', 'iPad', 5, ['ios', true, 'chrome', 26]],
   mac: ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15', 'MacIntel', 0, ['', false, 'andere', 0]],
@@ -1061,8 +1065,8 @@ const PHONES = {
 const where = (k) => A.detect({ userAgent: PHONES[k][0], platform: PHONES[k][1], maxTouchPoints: PHONES[k][2] });
 
 test('Anleitung: Gerät und Browser werden richtig erkannt', () => {
-  for (const k in PHONES) { const w = where(k); assert.deepEqual([w.os, w.pad, w.browser, w.version], PHONES[k][3], k); }
-  assert.deepEqual(A.detect({}), { os: '', pad: false, browser: 'andere', version: 0 });
+  for (const k in PHONES) { const w = where(k); assert.deepEqual([w.os, w.pad, w.browser, w.version, w.safariOnly], [...PHONES[k][3], false].slice(0, 5), k); }
+  assert.deepEqual(A.detect({}), { os: '', pad: false, browser: 'andere', version: 0, safariOnly: false });
 });
 test('Anleitung: jedes Handy bekommt seine eigenen Schritte', () => {
   const pics = (k, o) => A.plan(where(k), o).steps.map((s) => s.pic).join(' ');
@@ -1074,7 +1078,10 @@ test('Anleitung: jedes Handy bekommt seine eigenen Schritte', () => {
   assert.equal(pics('chrome17', inv), 'chrome liste18 hinzu18 symbolName');
   assert.equal(pics('firefox', inv), 'teilen mehr liste hinzu symbolName');
   assert.equal(pics('ipad', inv), 'ipad mehr liste hinzu symbolName');
-  assert.equal(pics('instagram', inv), 'inapp');
+  // andere Browser können es erst seit iOS 16.4, eingebaute gar nicht: weiter in Safari
+  for (const k of ['chrome15', 'chrome163', 'firefox15', 'instagram', 'facebook']) { assert.equal(pics(k, inv), 'knopf safariApp einsetzen', k); assert.equal(A.plan(where(k), inv).viaSafari, true); }
+  assert.equal(pics('chrome164', inv), 'chrome liste18 hinzu18 symbolName');
+  assert.equal(pics('safari15', inv), 'safari18 liste18 hinzu18 symbolName');
   assert.equal(pics('safari27'), 'safari27 menue27 mehr liste hinzu symbol', 'ohne Einladung ist nichts auszuwählen');
   assert.equal(pics('android'), 'android aMenue aFrage symbol');
   assert.equal(pics('samsung'), 'samsung sMenue sFrage symbol');

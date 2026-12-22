@@ -2406,7 +2406,8 @@ const HANDYS = {
   'iPhone, Safari 17': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1', 4, 'Safari'],
   'iPhone, Chrome': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1', 5, 'Chrome'],
   'iPhone, Firefox': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/145.0 Mobile/15E148 Safari/605.1.15', 5, 'Firefox'],
-  'iPhone, Instagram': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 400.0.0', 1, ''],
+  'iPhone, Instagram': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 400.0.0', 3, ''],
+  'iPhone alt, Chrome': ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1', 3, ''],
   'iPad, Chrome': ['iPad', 'Mozilla/5.0 (iPad; CPU OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.7499.38 Mobile/15E148 Safari/604.1', 5, 'Chrome'],
   'Android, Chrome': ['Linux armv81', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36', 4, 'Chrome'],
   'Android, Samsung': ['Linux armv81', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/29.0 Chrome/136.0.0.0 Mobile Safari/537.36', 4, 'Samsung Internet']
@@ -2421,6 +2422,7 @@ test('Anleitung: je Handy und Browser die passenden Schritte mit Bildern, nichts
     if (g.scrollWidth > innerWidth || document.documentElement.scrollWidth > innerWidth) out.push('breiter als der Bildschirm');
     document.querySelectorAll('.guide li').forEach((li, n) => {
       const pic = li.querySelector('.pic'), step = 'Schritt ' + (n + 1);
+      if (li.querySelector('#install-now')) { const b = li.querySelector('#install-now').getBoundingClientRect(); if (b.height < 44 || b.right > innerWidth) out.push(step + ': Knopf passt nicht'); return; }
       if (!li.querySelector('.say').textContent.trim() || !pic) { out.push(step + ': Text oder Bild fehlt'); return; }
       const hits = pic.querySelectorAll('.hit'), p = pic.getBoundingClientRect(), ph = pic.querySelector('.p-phone').getBoundingClientRect();
       if (hits.length !== 1) { out.push(step + ': ' + hits.length + ' Stellen zum Tippen'); return; }
@@ -2452,8 +2454,8 @@ test('Anleitung: je Handy und Browser die passenden Schritte mit Bildern, nichts
       if (android) { assert.equal(await T.shown('#install'), false, name); assert.match(await T.txt('#install-banner'), /Startbildschirm/); await T.tap('#install-banner'); }
       assert.equal(await T.shown('#install'), true, name);
       assert.equal((await T.all('.guide li')).length, steps, name);
-      assert.equal((await T.txt('#install-why')).endsWith(browser ? `So geht es in ${browser}:` : 'mit eintragen.'), true, name + ': ' + await T.txt('#install-why'));
-      assert.equal(await T.shown('#install-code'), /Chrome|Firefox/.test(name) && !android, name);
+      assert.equal((await T.txt('#install-why')).endsWith(browser ? `So geht es in ${browser}:` : 'nur mit Safari. So geht es dort weiter:'), true, name + ': ' + await T.txt('#install-why'));
+      assert.equal(await T.shown('#install-code'), /iPhone, (Chrome|Firefox)|iPad/.test(name), name);
       for (const scheme of ['light', 'dark']) {
         await T.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
         for (const [w, h] of [[320, 568], [375, 667], [390, 844], [430, 932], [667, 375], [820, 1180]]) {
@@ -2510,6 +2512,44 @@ test('Anleitung an Android: nach dem Verbinden, mit eigenem Knopf; „Später“
     await T.send('Page.addScriptToEvaluateOnNewDocument', { source: `const m = window.matchMedia; window.matchMedia = (q) => (/standalone/.test(q) ? { matches: true, addEventListener() {} } : m.call(window, q));` });
     await go(GAST);
     assert.deepEqual([await T.shown('#install'), await T.shown('#install-banner'), await T.txt('#family-line')], [false, false, 'Gemeinsames Tagebuch · Opa']);
+    assert.deepEqual(T.problems, []);
+  } finally { await closeTab(T); }
+});
+
+test('Anleitung auf älteren iPhones in Chrome und in fremden Apps: Link mitnehmen, in Safari geht es mit dem Code weiter', async () => {
+  const f = newFamily(), T = await Tab.open(), link = OMA + 'mitmachen.html#' + f.code;
+  const go = async (url) => { await T.send('Page.navigate', { url: 'about:blank' }); await T.send('Page.navigate', { url }); await sleep(250); await T.ready(); };
+  try {
+    // einmal mit und einmal ohne die neuere Zwischenablage; was kopiert wird, fängt der Test ab
+    for (const [ua, modern] of [[HANDYS['iPhone alt, Chrome'][1], true], [HANDYS['iPhone, Instagram'][1], false]]) {
+      const { identifier } = await T.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, get: () => (${modern} ? { writeText: (t) => { window.__kopie = t; return Promise.resolve(); } } : undefined) });
+        document.execCommand = (c) => { if (c !== 'copy') return false; window.__kopie = document.activeElement.value.slice(document.activeElement.selectionStart, document.activeElement.selectionEnd); return true; };` });
+      await T.send('Emulation.setUserAgentOverride', { userAgent: ua, platform: 'iPhone' });
+      await go(link);
+      assert.deepEqual([await T.txt('#install-now'), await T.shown('#install-code'), await T.txt('#install-continue')], ['Link kopieren', false, 'Lieber im Browser öffnen']);
+      await T.tap('#install-now');
+      await until('kopiert nicht', async () => (await T.txt('#install-now')) === 'Kopiert');
+      assert.equal(await T.js('return window.__kopie;'), link, 'ganzer Link samt Code');
+      assert.equal(await T.js(`return document.querySelectorAll('#install textarea').length;`), 0);
+      await T.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    }
+    // Klappt das Kopieren gar nicht, steht die Adresse da
+    const { identifier } = await T.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'clipboard', { get: () => undefined }); document.execCommand = () => false;` });
+    await go(link);
+    await T.tap('#install-now');
+    await until('Adresse fehlt', async () => (await T.shown('#install-note')) && (await T.txt('#install-note')).endsWith(link));
+    await T.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    // der kopierte Link in Safari: dort kommt die richtige Anleitung
+    await T.send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6 Mobile/15E148 Safari/604.1', platform: 'iPhone' });
+    await go(link);
+    assert.deepEqual([(await T.all('.guide li')).length, await T.shown('#install-now')], [4, false]);
+    // Handys ganz ohne Fenster (vor iOS 15.4): klare Ansage statt einer kaputten Seite
+    const old = await T.send('Page.addScriptToEvaluateOnNewDocument', { source: `delete window.HTMLDialogElement;` });
+    await go(link);
+    assert.match(await T.txt('#install-why'), /mindestens iOS 15\.4/);
+    assert.deepEqual([(await T.all('.guide li')).length, await T.shown('#install-continue'), await T.shown('#install-now'), await T.shown('#install-code')], [0, false, false, false]);
+    await T.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: old.identifier });
     assert.deepEqual(T.problems, []);
   } finally { await closeTab(T); }
 });
@@ -3268,7 +3308,7 @@ async function waitFor(url, what) {
 }
 
 // Verteilt die Tests so, dass alle Teile etwa gleich lange brauchen. Grobe Dauer in Sekunden, wo sie über 10 liegt:
-const DAUER = { 'Anleitung: je': 20, 'Anleitung an': 9, 'Familie: Einladung': 9, 'Familie': 20, 'Auswertung über': 16, 'Auswertung': 6, 'Doppeltipps': 42, 'Lesbarkeit': 38, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 32, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
+const DAUER = { 'Anleitung: je': 20, 'Anleitung an': 9, 'Anleitung auf': 8, 'Familie: Einladung': 9, 'Familie': 20, 'Auswertung über': 16, 'Auswertung': 6, 'Doppeltipps': 42, 'Lesbarkeit': 38, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 32, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
 function teil(list) {
   const cost = (t) => { const k = Object.keys(DAUER).find((n) => t.name.startsWith(n)); return k ? DAUER[k] : 6; };
   const parts = Array.from({ length: TEIL[1] }, () => ({ sum: 0, set: new Set() }));

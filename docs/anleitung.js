@@ -6,17 +6,18 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.1-cadc6b5d';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.2-377be337';   // setzt werkzeuge/version.mjs
 
   /* ---------- Welches Gerät, welcher Browser? ---------- */
 
   // nav = { userAgent, platform, maxTouchPoints }
-  // Rückgabe { os: 'ios' | 'android' | '', pad, browser, version }. version = Safari-Fassung (gleich iOS-Fassung), 0 = unbekannt
+  // Rückgabe { os: 'ios' | 'android' | '', pad, browser, version, safariOnly }
+  // version = iOS-Fassung (0 = unbekannt); safariOnly = nur Safari kann hier etwas auf den Home-Bildschirm legen
   function detect(nav) {
     var ua = String(nav.userAgent || '');
     var pad = /iPad/.test(ua) || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1 && !/iPhone/.test(ua));
     var os = pad || /iPhone|iPod/.test(ua) ? 'ios' : /Android/.test(ua) ? 'android' : '';
-    var m, browser = 'andere', version = 0;
+    var m, browser = 'andere', version = 0, minor = 0;
     if (os === 'ios') {
       if (/CriOS\//.test(ua)) browser = 'chrome';
       else if (/EdgiOS\//.test(ua)) browser = 'edge';
@@ -25,12 +26,9 @@
       else if (/FBAN|FBAV|Instagram|Line\/|MicroMessenger|Snapchat|TikTok|musical_ly|LinkedInApp|Pinterest/.test(ua) || !/Safari\//.test(ua)) browser = 'inapp';
       else browser = 'safari';
       // Seit iOS 26 steht im Text „OS 18_…“ fest; die echte Fassung verrät nur Safari mit „Version/…“
-      m = /Version\/(\d+)/.exec(ua);
-      if (m) version = Number(m[1]);
-      else {
-        m = / OS (\d+)_(\d+)/.exec(ua);
-        if (m) version = Number(m[1]) === 18 && Number(m[2]) >= 6 ? 26 : Number(m[1]);
-      }
+      m = (browser === 'safari' && /Version\/(\d+)\.?(\d*)/.exec(ua)) || / OS (\d+)_(\d+)/.exec(ua);
+      if (m) { version = Number(m[1]); minor = Number(m[2]); }
+      if (browser !== 'safari' && version === 18 && minor >= 6) version = 26;
     } else if (os === 'android') {
       if (/; wv\)|FBAN|FBAV|Instagram|Line\/|MicroMessenger|Snapchat|TikTok/.test(ua)) browser = 'inapp';
       else if (/SamsungBrowser\//.test(ua)) browser = 'samsung';
@@ -39,7 +37,9 @@
       else if (/OPR\//.test(ua)) browser = 'andere';
       else if (/Chrome\//.test(ua)) browser = 'chrome';
     }
-    return { os: os, pad: pad, browser: browser, version: version };
+    // Andere Browser dürfen das erst seit iOS 16.4, Apps mit eingebautem Browser gar nicht
+    var old = version > 0 && (version < 16 || (version === 16 && minor < 4));
+    return { os: os, pad: pad, browser: browser, version: version, safariOnly: os === 'ios' && browser !== 'safari' && (old || browser === 'inapp') };
   }
 
   var NAMES = { safari: 'Safari', chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox', samsung: 'Samsung Internet' };
@@ -53,9 +53,11 @@
     function step(say, pic, aside) { s.push({ say: say, pic: pic, aside: aside || '' }); }
 
     if (where.os === 'ios') {
-      if (where.browser === 'inapp') {
-        step(['Öffne den Link zuerst in ', { b: 'Safari' }], 'inapp', 'Tippe dazu auf {punkte} oder den Kompass, dann auf „In Safari öffnen“ oder „Im Browser öffnen“. Dort geht es weiter.');
-        return { name: '', steps: s };
+      if (where.safariOnly) {
+        step(['Tippe auf diesen Knopf'], 'knopf');
+        step(['Öffne ', { b: 'Safari' }], 'safariApp');
+        step(['Halte dort die Adresse gedrückt und tippe auf ', { b: 'Einsetzen' }], 'einsetzen', 'In Safari geht es dann mit Bildern weiter.');
+        return { name: '', viaSafari: true, steps: s };
       }
       if (where.pad) step(['Tippe oben rechts auf ', { i: 'teilen' }], 'ipad');
       else if (where.browser === 'safari' && where.version >= 27) {
@@ -73,13 +75,13 @@
       } else step(['Tippe auf ', { b: 'Zum Home-Bildschirm' }], 'liste18', 'Dafür musst du etwas nach unten wischen.');
       step(['Tippe oben rechts auf ', { b: 'Hinzufügen' }], fresh ? 'hinzu' : 'hinzu18', fresh ? '„Als Web-App öffnen“ bleibt eingeschaltet.' : '');
       step(o.invited ? ['Öffne das neue Symbol und tippe an, ', { b: 'wer du bist' }, '. Fertig!'] : ['Öffne die App ab jetzt über das ', { b: 'neue Symbol' }], o.invited ? 'symbolName' : 'symbol');
-      return { name: NAMES[where.browser] || '', steps: s };
+      return { name: NAMES[where.browser] || '', viaSafari: false, steps: s };
     }
 
     if (where.os === 'android') {
       if (where.browser === 'inapp') {
         step(['Öffne den Link zuerst in ', { b: 'Chrome' }], 'inapp', 'Tippe dazu auf {punkteHoch}, dann auf „In Chrome öffnen“ oder „Im Browser öffnen“. Dort geht es weiter.');
-        return { name: '', steps: s };
+        return { name: '', viaSafari: false, steps: s };
       }
       if (o.button) {
         step(['Tippe auf diesen Knopf'], 'knopf');
@@ -95,9 +97,9 @@
         step(['Tippe auf ', { b: 'Installieren' }], 'aFrage');
       }
       step(['Öffne die App ab jetzt über das ', { b: 'neue Symbol' }], 'symbol');
-      return { name: NAMES[where.browser] || '', steps: s };
+      return { name: NAMES[where.browser] || '', viaSafari: false, steps: s };
     }
-    return { name: '', steps: s };
+    return { name: '', viaSafari: false, steps: s };
   }
 
   /* ---------- Bilder ---------- */
@@ -118,6 +120,7 @@
     haus: 'M4 11.5L12 4.5l8 7M6.5 10v9h11v-9',
     handyPlus: 'M15 3.5H8a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V13M18 4v6M15 7h6',
     pfeil: 'M5 12h13M13 7l5 5-5 5',
+    kompass: 'M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17zM16.2 7.8l-2.6 5.8-5.8 2.6 2.6-5.8z',
     hand: 'M6 14V4a2 2 0 0 1 4 0v6V9a2 2 0 0 1 4 0v1a2 2 0 0 1 4 0v1a2 2 0 0 1 4 0v3a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82zM10 9v3.5M14 10v2.5M18 11v1.5'
   };
   var DOTS = { punkte: [[5, 12], [12, 12], [19, 12]], punkteHoch: [[12, 5], [12, 12], [12, 19]] };
@@ -217,6 +220,8 @@
     hinzu18: function () {
       return phone('mitte', h('p-sheet', h('p-head', h('p-link', 'Abbrechen'), gap(), hit(h('p-link strong', 'Hinzufügen'))), h('p-row', appIcon(), h('p-label', 'Stillen'))));
     },
+    safariApp: function () { return phone('mitte', h('p-home', h('p-tile'), hit(h('p-tile mine', h('p-safari', icon('kompass')), h('p-cap', 'Safari'))), h('p-tile'), h('p-tile'))); },
+    einsetzen: function () { return phone('mitte', h('p-pop', hit(h('p-link strong', 'Einsetzen'))), h('p-addr', h('p-host', 'Suchen oder Adresse'))); },
     symbol: function () { return phone('mitte', h('p-home', h('p-tile'), h('p-tile'), hit(h('p-tile mine', appIcon(), h('p-cap', 'Stillen'))), h('p-tile'))); },
     symbolName: function () {
       return phone('mitte', h('p-home', hit(h('p-tile mine', appIcon(), h('p-cap', 'Stillen'))), icon('pfeil', 'p-arrow'), h('p-names', h('p-name', 'Mama'), h('p-name', 'Papa'), h('p-name on', 'Oma'), h('p-name', 'Opa'))));
@@ -255,7 +260,7 @@
   // Was die Symbole im Satz für Vorleseprogramme heißen
   var SPOKEN = { teilen: 'Teilen', seitenmenue: 'drei Striche', seitenmenueS: 'drei Striche', punkte: 'drei Punkte', punkteHoch: 'drei Punkte' };
 
-  // button = der echte Knopf „Jetzt hinzufügen“ (Android), er steht dann im ersten Schritt
+  // button = der echte Knopf („Jetzt hinzufügen“ an Android, „Link kopieren“ auf dem Weg zu Safari), steht dann im ersten Schritt
   function render(list, p, host, button) {
     list.textContent = '';
     p.steps.forEach(function (s, n) {

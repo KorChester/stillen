@@ -3,8 +3,8 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
-  var VERSION = '1.3.1';
-  var BUILD = '1.3.1-cadc6b5d';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var VERSION = '1.3.2';
+  var BUILD = '1.3.2-377be337';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -1606,22 +1606,28 @@
   function renderGuide() {
     var w = A.detect(navigator), android = w.os === 'android', inApp = w.browser === 'inapp';
     var oneTap = android && !!installEvent;
-    var p = A.plan(w, { invited: guideKind === 'einladung', button: oneTap });
+    var p = tooOld() ? { name: '', steps: [] } : A.plan(w, { invited: guideKind === 'einladung', button: oneTap });
     var place = android ? 'Startbildschirm' : 'Home-Bildschirm';
     var how = inApp ? '' : ' So geht es ' + (p.name ? 'in ' + p.name : 'hier') + ':';
+    var button = oneTap || !!p.viaSafari;
     setText($('install-title'), guideKind === 'einladung' ? 'Du bist eingeladen' : guideKind === 'verbunden' ? 'Fast fertig' : 'Stillen auf den ' + place);
     setText($('install-why'), (guideKind === 'einladung' ? 'Leg dir Stillen auf den ' + place + ', dann kannst du mit eintragen.'
       : guideKind === 'verbunden' ? 'Du bist als ' + fam.name + ' verbunden. Leg dir Stillen noch auf den ' + place + ', dann ist es mit einem Tipp da.'
       : fam || android ? 'Dann ist die App mit einem Tipp da.'
       : 'So bleiben die Einträge dauerhaft gespeichert, und die App ist mit einem Tipp da.') + how);
+    if (p.viaSafari) setText($('install-why'), 'Auf den Home-Bildschirm kommt Stillen hier nur mit Safari. So geht es dort weiter:');
+    if (tooOld()) setText($('install-why'), tooOldText());
     var now = $('install-now');
     $('guide').parentNode.insertBefore(now, $('install-code'));   // aus dem alten ersten Schritt herausnehmen
     A.render($('guide'), p, location.host, now);
-    show(now, oneTap);
-    show($('install-code'), guideKind === 'einladung' && w.browser !== 'safari' && !inApp);
+    setText(now, p.viaSafari ? 'Link kopieren' : 'Jetzt hinzufügen');
+    show(now, button);
+    show($('install-code'), guideKind === 'einladung' && w.browser !== 'safari' && !inApp && !p.viaSafari && !tooOld());
     setText($('install-copy'), 'Code kopieren');
+    show($('install-continue'), !tooOld());
     setText($('install-continue'), guideKind === 'einladung' ? 'Lieber im Browser öffnen' : guideKind === 'verbunden' ? 'Später'
       : fam || android ? 'Weiter im Browser' : 'Erst mal im Browser ausprobieren');
+    setText($('install-note'), 'Was du im Browser einträgst, kommt nicht mit in die App.');
     show($('install-note'), guideKind === 'allgemein' && !fam && !android);
   }
 
@@ -1638,8 +1644,44 @@
     }
   }
 
+  // Die Fenster der App brauchen einen Browser ab 2022 (iOS 15.4)
+  function tooOld() { return typeof window.HTMLDialogElement !== 'function'; }
+  function tooOldText() {
+    return isIOS() ? 'Dein iPhone ist dafür noch zu alt eingestellt: Stillen braucht mindestens iOS 15.4. Schau unter Einstellungen → Allgemein → Softwareupdate.'
+      : 'Dein Browser ist dafür zu alt. Bitte im Play Store aktualisieren.';
+  }
+
+  // In die Zwischenablage; ältere Browser und manche Apps können es nur über ein Textfeld
+  function copyText(text) {
+    function old() {
+      return new Promise(function (resolve, reject) {
+        var t = document.createElement('textarea'), done = false;
+        t.className = 'visually-hidden';
+        t.setAttribute('readonly', '');
+        t.value = text;
+        $('install').appendChild(t);
+        t.select();
+        t.setSelectionRange(0, text.length);
+        try { done = document.execCommand('copy'); } catch (e) { done = false; }
+        t.remove();
+        if (done) resolve(); else reject();
+      });
+    }
+    return navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).catch(old) : old();
+  }
+
+  // Weg zu Safari: den Link mitnehmen, samt Code aus der Einladung
+  function onCopyLink() {
+    var link = location.origin + location.pathname + (joinCode ? '#' + G.showCode(joinCode) : '');
+    copyText(link).then(function () { setText($('install-now'), 'Kopiert'); }, function () {
+      setText($('install-note'), 'Das Kopieren klappt hier nicht. Öffne in Safari diese Adresse: ' + link);
+      show($('install-note'), true);
+    });
+  }
+
   // An Android genügt oft ein Tipp auf den eigenen Knopf, der Browser fragt dann selbst nach
   function onInstallNow() {
+    if (isIOS()) { onCopyLink(); return; }
     var ev = installEvent;
     if (!ev) return;
     installEvent = null;   // lässt sich nur einmal benutzen
@@ -1656,9 +1698,7 @@
 
   function onCopyCode() {
     var code = G.showCode(joinCode);
-    (navigator.clipboard ? navigator.clipboard.writeText(code) : Promise.reject()).then(function () {
-      setText($('install-copy'), 'Kopiert');
-    }, function () { setText($('install-copy'), code); });
+    copyText(code).then(function () { setText($('install-copy'), 'Kopiert'); }, function () { setText($('install-copy'), code); });
   }
 
   // Nach dem Verbinden an Android: einmal zeigen, wie die App auf den Startbildschirm kommt
@@ -1909,6 +1949,7 @@
       }
       if (isStandalone() || hasData()) askPersist();
     }
+    if (tooOld()) showError(tooOldText());
     loadFamily();
     bind();
     renderAll();
