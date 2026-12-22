@@ -76,6 +76,11 @@ Dateien in `docs/` bearbeiten, dann:
 
 Wichtig: Nach jeder Änderung muss `version.mjs` laufen (macht das Skript). Die App startet nur, wenn Seite, Aussehen und Programm dieselbe Fassung tragen.
 
+Regeln für Tests:
+
+- Eine Prüfung, die nicht laufen kann (Programm fehlt, alte Fassung nicht gefunden), ist fehlgeschlagen, nie „übersprungen“. Bis 1.3.2 war der QR-Code in der App kaputt, obwohl der Test „bestanden“ meldete: Er hatte kein Lesegerät und prüfte deshalb nichts.
+- Die Tests laufen in Chrome. Was nur das iPhone macht (Weichzeichner hinter der Uhr, Autokorrektur, Farbe hinter der Uhr bei hell/dunkel, Teilen-Fenster), vor größeren Änderungen zusätzlich im iPhone-Simulator ansehen.
+
 Eine neue Fassung lädt das iPhone im Hintergrund, prüft sie vollständig und zeigt sie beim nächsten Öffnen. Die Einträge bleiben dabei erhalten.
 
 Die Adresse der App und der Speichername (`stillen.daten.v1`) dürfen sich nie ändern, sonst wäre der Speicher leer. Deshalb bleiben beide Adressen bestehen, vor allem die bei Vercel.

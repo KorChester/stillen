@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.4-5393b774';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.5-75005fdf';   // setzt werkzeuge/version.mjs
   var SERVER = 'https://stillen.physiques-unlimited.de';
   var KEY = 'stillen.familie.v1';
   var RUNNING = '_uhr';      // die laufende Uhr ist ein eigener Datensatz
@@ -23,6 +23,12 @@
   }
 
   function showCode(c) { return c.replace(/(.{4})(?=.)/g, '$1-'); }
+  // Der Code aus einem Eingabefeld. Wurde ein ganzer Link eingefügt, steht danach nur noch der Code darin.
+  function readCode(input) {
+    var text = input.value, code = normCode(text.replace(/^.*[#=]/, ''));
+    if (code && /[#=]/.test(text)) input.value = showCode(code);
+    return code;
+  }
 
   /* ---------- Merkzettel: was der Server schon kennt ----------
      code, name   womit dieses Handy verbunden ist
@@ -453,7 +459,7 @@
 
   var api = {
     BUILD: BUILD, SERVER: SERVER, KEY: KEY, RUNNING: RUNNING, CHUNK: CHUNK,
-    normCode: normCode, showCode: showCode, cleanName: cleanName,
+    normCode: normCode, showCode: showCode, readCode: readCode, cleanName: cleanName,
     blank: blank, load: load, store: store, part: part, rejoin: rejoin, note: note, outgoing: outgoing, merge: merge, lost: lost, records: records,
     sync: sync, check: check, read: read
   };

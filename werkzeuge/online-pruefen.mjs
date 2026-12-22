@@ -16,7 +16,7 @@ const dir = path.resolve(process.argv[3] || 'docs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 if (!/^https?:\/\//.test(url)) { console.error('Adresse fehlt'); process.exit(2); }
-if (!fs.existsSync(CHROME)) { console.log('Google Chrome fehlt – Probe im Browser übersprungen.'); process.exit(0); }
+if (!fs.existsSync(CHROME)) { console.error('Google Chrome fehlt – ohne ihn lässt sich die Adresse nicht prüfen.'); process.exit(1); }
 const expected = (/var VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(dir, 'sw.js'), 'utf8')) || [])[1];
 if (!expected) { console.error('Fassung in sw.js nicht gefunden'); process.exit(2); }
 

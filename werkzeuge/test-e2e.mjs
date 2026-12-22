@@ -823,6 +823,71 @@ test('Lange Sitzung: Hinweis und Korrektur', async () => {
   s = await A.store();
   assert.equal(s.entries.length, 2);
   assert.equal(await A.txt('.row:first-child .c-dur'), '6:10 Std');
+  assert.equal(await A.txt('#toast-text'), 'Gespeichert · 6 Std 10 Min', 'sagt, was jetzt im Verlauf steht');
+  await A.tap('#toast-undo');
+  s = await A.store();
+  assert.equal(s.entries.length, 1);
+  near(s.running.start, ts('2026-12-19T13:00:00'));   // die Uhr läuft weiter
+  // korrigiert gespeichert: nur die Meldung vom Speichern
+  await A.tap('#btn-main');
+  await A.fill('#edit-end', '13:20');
+  await A.tap('#edit-save');
+  assert.equal(await A.txt('#toast-text'), 'Gespeichert');
+  assert.equal((await A.store()).entries[0].end, ts('2026-12-19T13:20'));
+  // gleich gelöscht: „Gelöscht“, nicht „Gespeichert“
+  await A.clock('2026-12-19T19:20:00');
+  await A.tap('#btn-main');
+  await A.clock('2026-12-19T22:00:00');
+  await A.tap('#btn-main');
+  await A.tap('#edit-delete');
+  await sleep(650);
+  await A.tap('#edit-delete');
+  assert.equal(await A.txt('#toast-text'), 'Gelöscht');
+  assert.equal((await A.store()).entries.length, 2);
+});
+
+test('Tipp neben ein Fenster: Eingetipptes bleibt, ein leeres Fenster schließt', async () => {
+  await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')], [diaper('d1', '2026-12-19T12:00:00', 'N')]));
+  const beside = async () => {
+    const y = await A.js(`return document.querySelector('dialog[open]').getBoundingClientRect().top / 2;`);
+    await sleep(660);   // andere Stelle als eben und nicht mehr geschützt
+    await A.rawTap(40, y);
+    await sleep(120);
+    const open = await A.openDialog();
+    if (!open) await sleep(660);
+    return open;
+  };
+  // nichts angefasst: zu
+  for (const open of [['#btn-add'], ['#btn-bottle'], ['#btn-diaper'], ['.row'], ['#btn-settings'], ['#btn-settings', '#btn-join']]) {
+    for (const sel of open) await A.tap(sel);
+    assert.notEqual(await A.openDialog(), '');
+    assert.equal(await beside(), '', open.join(' → '));
+  }
+  // etwas eingetragen: bleibt offen, mit allem darin
+  await A.tap('#btn-settings');
+  await A.tap('#btn-join');
+  await A.fill('#join-code', 'ABCD-1234');
+  await A.tap('#join-form [data-name="Oma"]');
+  assert.equal(await beside(), 'dlg-join');
+  assert.deepEqual([await A.val('#join-code'), await A.val('#join-name')], ['ABCD-1234', 'Oma']);
+  await A.tap('#join-cancel');
+  await A.tap('#btn-add');
+  await A.fill('#edit-start', '13:10');
+  assert.equal(await beside(), 'dlg-edit');
+  assert.equal(await A.val('#edit-start'), '13:10');
+  await A.tap('#edit-cancel');
+  await A.tap('#btn-bottle');
+  await A.tap('#bottle-plus');
+  assert.equal(await beside(), 'dlg-bottle');
+  await A.tap('#bottle-cancel');
+  // „Löschen“ nur halb getippt: Tipp daneben ist der Rückzieher
+  await A.tap('.row');
+  await A.tap('#edit-delete');
+  assert.equal(await beside(), '');
+  assert.equal((await A.store()).entries.length, 1);
+  // beim nächsten Öffnen zählt nichts von vorher
+  await A.tap('#btn-add');
+  assert.equal(await beside(), '');
 });
 
 test('Beginn der laufenden Uhr ändern', async () => {
@@ -1369,7 +1434,7 @@ test('Große Korrekturen: der Tag im Formular gilt, nichts springt um einen Tag'
   assert.deepEqual([s.entries[0].start, s.entries[0].end], [ts('2026-12-19T08:10'), ts('2026-12-19T08:30')]);
   await A.tap('.row');
   await A.fill('#edit-start', '20:30');
-  assert.equal(await A.txt('#edit-preview'), 'Das Ende liegt in der Zukunft.', 'erst der Beginn geändert: Nachfrage, kein Sprung auf gestern');
+  assert.equal(await A.txt('#edit-preview'), 'Das Ende liegt vor dem Beginn.', 'erst der Beginn geändert: Nachfrage, kein Sprung auf gestern');
   await A.fill('#edit-end', '20:50');
   assert.equal(await A.val('#edit-date'), '2026-12-19');
   assert.equal(await A.txt('#edit-preview'), 'Heute · Dauer: 20 Min');
@@ -1558,6 +1623,81 @@ test('Sicherung erstellen und einlesen', async () => {
   assert.deepEqual([s.entries.length, s.diapers.length], [4, 2]);
   await A.tap('#set-close');
   assert.equal((await A.all('.row')).length, 4);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('Sicherung über das Teilen-Fenster des iPhones: als gesichert gilt nur, was geklappt hat', async () => {
+  await A.fresh('2026-12-19T16:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
+  // So antwortet das iPhone: Fenster offen, dann entweder fertig oder mit Grund abgebrochen
+  await A.js(`window.__asked = []; window.__dl = 0;
+    navigator.canShare = (x) => !!x.files;
+    navigator.share = (x) => new Promise((ok, no) => { window.__asked.push(x); window.__done = ok; window.__fail = (name) => no(new DOMException('Test', name)); });
+    HTMLAnchorElement.prototype.click = function () { window.__dl++; };`);
+  await A.tap('#btn-settings');
+  const seen = async () => [await A.js('return [window.__asked.length, window.__dl];'), await A.txt('#import-status'), await A.txt('#info-backup'), (await A.store()).lastBackup > 0];
+  await A.tap('#btn-export');
+  await A.tap('#btn-export');   // zweiter Tipp, während das Fenster aufgeht
+  assert.deepEqual(await seen(), [[1, 0], '', 'Zuletzt gesichert: noch nie', false], 'nur ein Fenster, noch nichts als gesichert vermerkt');
+  await A.js(`window.__fail('AbortError');`);
+  await sleep(50);
+  assert.deepEqual(await seen(), [[1, 0], '', 'Zuletzt gesichert: noch nie', false], 'abgebrochen heißt nicht gesichert');
+  await A.tap('#btn-export');
+  const f = await A.js(`const x = window.__asked[1].files[0]; return [x.name, x.type, JSON.parse(await x.text()).entries.length];`);
+  assert.deepEqual(f, ['Stillen-Sicherung-2026-12-19.json', 'application/json', 1]);
+  await A.js('window.__done();');
+  await sleep(50);
+  assert.deepEqual(await seen(), [[2, 0], 'Sicherung erstellt.', 'Zuletzt gesichert: heute', true]);
+  // geht das Teilen gar nicht, gibt es die Datei auf dem anderen Weg
+  await A.tap('#btn-export');
+  await A.js(`window.__fail('NotAllowedError');`);
+  await sleep(50);
+  assert.deepEqual(await seen(), [[3, 1], 'Sicherung als Datei gespeichert.', 'Zuletzt gesichert: heute', true]);
+  await A.reload();
+});
+
+test('Sicherung auf kleinen iPhones: Die Meldung danach ist zu sehen', async () => {
+  try {
+    for (const [w, h, top] of [[375, 667, 20], [320, 568, 20], [667, 375, 0]]) {
+      await A.viewport(w, h, { top });
+      await A.fresh('2026-12-19T16:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
+      await A.js(`URL.createObjectURL = () => 'blob:qa'; HTMLAnchorElement.prototype.click = function () {};`);
+      await A.tap('#btn-settings');
+      // so weit gerollt, dass der Knopf gerade am unteren Rand steht
+      await A.js(`document.getElementById('btn-export').scrollIntoView({ block: 'end' });`);
+      const b = await A.js(`const r = document.getElementById('btn-export').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 };`);
+      await A.rawTap(b.x, b.y);
+      await sleep(150);
+      assert.equal(await A.txt('#import-status'), 'Sicherung als Datei gespeichert.');
+      assert.equal(await A.js(`const r = document.getElementById('import-status').getBoundingClientRect(), hit = document.elementFromPoint(r.left + 20, r.top + r.height / 2); return r.top > 0 && r.bottom <= innerHeight && !!hit && hit.id === 'import-status';`), true, `${w}×${h}`);
+      await A.tap('#set-close');
+    }
+  } finally { await A.viewport(375, 812); }
+});
+
+test('Sicherung einlesen: zu große oder unlesbare Datei, voller Speicher – klare Meldung, nichts geändert', async () => {
+  await A.fresh('2026-12-19T16:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));
+  const before = await A.raw(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-einlesen-'));
+  const big = path.join(dir, 'gross.json'), good = path.join(dir, 'gut.json');
+  fs.writeFileSync(big, Buffer.alloc(5 * 1024 * 1024 + 1, 32));
+  fs.writeFileSync(good, JSON.stringify({ app: 'stillen', v: 1, entries: [{ id: 'alt1', start: ts('2026-12-10T10:00:00'), end: ts('2026-12-10T10:15:00'), side: 'L' }], settings: { target: 0 } }));
+  const pick = async (file) => {
+    const { result } = await A.send('Runtime.evaluate', { expression: `document.getElementById('file-import')` });
+    await A.send('DOM.setFileInputFiles', { files: [file], objectId: result.objectId });
+    await sleep(350);
+    return [await A.txt('#import-status'), await A.js(`return document.getElementById('import-status').classList.contains('error');`)];
+  };
+  await A.tap('#btn-settings');
+  assert.deepEqual(await pick(big), ['Diese Datei ist zu groß für eine Stillen-Sicherung.', true]);
+  await A.js(`window.__read = FileReader.prototype.readAsText; FileReader.prototype.readAsText = function () { setTimeout(() => this.onerror()); };`);
+  assert.deepEqual(await pick(good), ['Die Datei konnte nicht gelesen werden.', true]);
+  await A.js(`FileReader.prototype.readAsText = window.__read; window.__set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function () { const e = new Error('voll'); e.name = 'QuotaExceededError'; throw e; };`);
+  assert.deepEqual(await pick(good), ['Konnte die Sicherung nicht übernehmen.', true]);
+  await A.js(`Storage.prototype.setItem = window.__set;`);
+  assert.equal(await A.raw(), before, 'kein Byte geändert');
+  // dieselbe Datei gleich noch einmal: jetzt klappt es
+  assert.deepEqual(await pick(good), ['1 Eintrag übernommen.', false]);
+  assert.equal((await A.store()).entries.length, 2);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -2102,6 +2242,11 @@ test('Familie: vorhandene Einträge wandern mit, Oma trägt ein, beide sehen das
     await B.tap('#join-save');
     await until('Oma sieht nichts', async () => (await B.all('.row')).length === 2);
     assert.equal(await B.js('return location.hash;'), '', 'der Code steht nicht mehr in der Adresse');
+    // den Link noch einmal geöffnet: keine Frage, und der Code verschwindet wieder aus der Adresse
+    await B.js(`window.__alt = true; location.href = 'mitmachen.html#${f.code}';`);
+    await sleep(400);
+    await B.ready();
+    assert.deepEqual([await B.openDialog(), await B.js('return location.pathname + location.hash;')], ['', '/stillen/']);
     const a = await A.store(), b = await B.store();
     assert.deepEqual([b.entries, b.diapers, b.bottles], [a.entries, a.diapers, a.bottles]);
     // Oma trägt Pre-Milch ein – Mama sieht es und von wem
@@ -2179,7 +2324,9 @@ test('Familie: ohne Netz weiter eintragen, später nachholen; Server kurz weg', 
     await A.tap('#btn-bottle');
     await A.fill('#bottle-ml', '40');
     await A.tap('#bottle-save');
+    await until('merkt den Ausfall nicht', async () => { await A.tap('#btn-settings'); const x = await A.txt('#family-status'); await A.tap('#set-close'); return x === 'Verbunden als Mama. Gerade ohne Verbindung. Einträge werden von selbst nachgeholt.'; });
     assert.equal(await A.txt('#family-line'), 'Gemeinsames Tagebuch · Mama', 'ein kurzer Aussetzer macht niemanden nervös');
+    assert.equal(await A.js(`return getComputedStyle(document.getElementById('family-line')).textAlign;`), 'center', 'auch zweizeilig mittig');
     startApi();
     await waitFor(API + '/gesund', 'Familien-Server');
     await handOver(A, B);
@@ -2252,7 +2399,23 @@ test('Familie: Namen auswählen und wechseln, auch ohne Netz; Neue stehen danach
 
 // Der QR-Code, wie er auf dem Bildschirm steht (hell und dunkel): Jedes Feld muss eindeutig hell oder dunkel sein und zum
 // Inhalt passen, samt weißem Rand. Prüft Bildpunkte, nicht die Zeichenbefehle – sonst fällt falsches Aussehen nicht auf.
+// Liest QR-Codes aus Bildern mit dem Leser, den Mac und iPhone mitbringen. Fehlt er, fällt der Test durch:
+// Ein Test, der ohne Leser still „bestanden“ meldet, hat schon einmal einen unlesbaren Code durchgelassen.
+function readQr(files) {
+  const reader = `function run(argv) {
+    ObjC.import('CoreImage'); ObjC.import('Foundation');
+    const d = $.CIDetector.detectorOfTypeContextOptions($.CIDetectorTypeQRCode, $(), $());
+    return JSON.stringify(argv.map((p) => {
+      const f = d.featuresInImage($.CIImage.imageWithContentsOfURL($.NSURL.fileURLWithPath(p))), out = [];
+      for (let i = 0; i < f.count; i++) out.push(ObjC.unwrap(f.objectAtIndex(i).messageString));
+      return out;
+    }));
+  }`;
+  return JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', reader, ...files], { encoding: 'utf8' }));
+}
+
 async function qrReadable(t, text) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-qr-')), files = [];
   for (const [scheme, w, h] of [['light', 375, 812], ['dark', 375, 812], ['light', 320, 568], ['dark', 812, 375]]) {
     await t.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
     await t.viewport(w, h);
@@ -2260,6 +2423,8 @@ async function qrReadable(t, text) {
     const box = await t.js(`const e = document.querySelector('#share-qr svg'); e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height };`);
     assert.ok(box.width > 150 && Math.abs(box.width - box.height) < 1 && box.y >= 0 && box.y + box.height <= h, `${w}×${h}: ${JSON.stringify(box)}`);
     const { data } = await t.send('Page.captureScreenshot', { format: 'png', clip: { ...box, scale: 3 } });
+    files.push(path.join(dir, files.length + '.png'));
+    fs.writeFileSync(files[files.length - 1], Buffer.from(data, 'base64'));
     const wrong = await t.js(`
       const want = StillenQR.matrix(${JSON.stringify(text)}), n = want.length + 8;
       const img = new Image(); img.src = 'data:image/png;base64,${data}'; await img.decode();
@@ -2275,6 +2440,8 @@ async function qrReadable(t, text) {
       return bad + ' von ' + n * n;`);
     assert.match(wrong, /^0 von /, `QR-Code ${scheme}, ${w}×${h}: Felder falsch: ${wrong}`);
   }
+  assert.deepEqual(readQr(files), files.map(() => [text]), 'die Kamera liest etwas anderes');
+  fs.rmSync(dir, { recursive: true, force: true });
   await t.send('Emulation.setEmulatedMedia', { features: [] });
   await t.viewport(375, 812);
 }
@@ -2312,6 +2479,7 @@ test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
     await B.tap('#btn-join');
     assert.match(await B.txt('#join-keep-label'), /steht schon 1 Eintrag/);
     await B.fill('#join-code', OMA + 'mitmachen.html#' + f.code);   // ganzer Link eingefügt
+    assert.equal(await B.val('#join-code'), f.code, 'im Feld steht nur der Code');
     await B.fill('#join-name', 'Tante Ida');
     await B.tap('#keep-no');
     await B.tap('#join-save');
@@ -2344,6 +2512,279 @@ test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
     assert.equal((await A.store()).entries.length, 1);
     assert.deepEqual([A.problems, B.problems], [[], []]);
   } finally { await closeTab(B); }
+});
+
+test('Familie: Wechselt der große Knopf durch ein anderes Handy, zählt ein Tipp in dem Moment nicht', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T12:05:00', '2026-12-19T12:30:00', 'L')]));
+  await join(A, f.code, 'Mama');
+  const B = await phone(OMA);
+  try {
+    await join(B, f.code, 'Papa');
+    await until('noch nicht abgeglichen', async () => (await B.store()).entries.length === 1);
+    // tippt 0,2 s nach dem Umspringen auf die Stelle, an der eben noch der andere Knopf war
+    const tapOnChange = (word) => B.js(`window.__hit = 0; const w = document.getElementById('btn-main-word');
+      new MutationObserver((l, o) => { if (w.textContent !== '${word}') return; o.disconnect(); setTimeout(() => { window.__hit = 1; document.getElementById('btn-main').click(); }, 200); }).observe(w, { childList: true, characterData: true, subtree: true });`);
+    await A.tap('#btn-main');
+    await tapOnChange('Fertig');
+    await handOver(A, B);
+    await until('tippt nicht', () => B.js('return window.__hit;'));
+    await sleep(300);
+    assert.deepEqual([!!(await B.store()).running, (await B.store()).entries.length], [true, 1], 'Papa beendet nicht aus Versehen Mamas Uhr');
+    // umgekehrt: Mama hat schon beendet
+    await A.send('Page.bringToFront');
+    await A.advance(10 * MIN);
+    await A.tap('#btn-main');
+    await tapOnChange('Stillen');
+    await handOver(A, B);
+    await until('tippt nicht', () => B.js('return window.__hit;'));
+    await sleep(300);
+    assert.deepEqual([(await B.store()).running, (await B.store()).entries.length], [null, 2], 'und startet keine neue');
+    // gleich danach geht der Knopf wieder normal
+    await sleep(900);
+    await B.tap('#btn-main');
+    assert.ok((await B.store()).running);
+    assert.deepEqual([A.problems, B.problems], [[], []]);
+  } finally { await closeTab(B); }
+});
+
+test('Familie: Eintrag inzwischen woanders gelöscht oder beendet – die Meldung sagt genau das', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T12:05:00', '2026-12-19T12:30:00', 'L'), entry('e2', '2026-12-19T09:05:00', '2026-12-19T09:30:00', 'L')], [diaper('d1', '2026-12-19T12:00:00', 'N')], { bottles: [bottle('b1', '2026-12-19T13:00:00', 60)] }));
+  await join(A, f.code, 'Mama');
+  const B = await phone(OMA);
+  const del = async (open, btn) => { await A.send('Page.bringToFront'); await A.tap(open); await A.tap(btn); await sleep(650); await A.tap(btn); await handOver(A, B); await sleep(500); };
+  try {
+    await join(B, f.code, 'Papa');
+    await until('noch nicht abgeglichen', async () => (await B.store()).bottles.length === 1);
+    for (const [open, change, save, theirs] of [['.row', ['#edit-start', '12:00'], '#edit-save', '#edit-delete'], ['.dchip[data-diaper]', ['#diaper-time', '11:50'], '#diaper-save', '#diaper-delete'], ['.dchip[data-bottle]', ['#bottle-ml', '70'], '#bottle-save', '#bottle-delete']]) {
+      await B.send('Page.bringToFront');
+      await B.tap(open);
+      await B.fill(...change);
+      await del(open, theirs);
+      await B.tap(save);
+      assert.equal(await B.txt('#toast-text'), 'Inzwischen woanders gelöscht.', save);
+      assert.equal(await B.openDialog(), '');
+      await sleep(660);
+    }
+    assert.deepEqual([(await B.store()).entries.length, (await B.store()).diapers.length, (await B.store()).bottles.length], [1, 0, 0]);
+    // auch wer selbst löschen will, erfährt es
+    await B.tap('.row');
+    await del('.row', '#edit-delete');
+    await B.tap('#edit-delete');
+    await sleep(650);
+    await B.tap('#edit-delete');
+    assert.equal(await B.txt('#toast-text'), 'Inzwischen woanders gelöscht.');
+    // „Beginn ändern“, während Mama beendet
+    await A.send('Page.bringToFront');
+    await sleep(900);
+    await A.tap('#btn-main');
+    await handOver(A, B);
+    await until('Uhr fehlt', async () => !!(await B.store()).running);
+    await until('Kurzmeldung bleibt', async () => !(await B.shown('#toast')));
+    await sleep(900);
+    await B.tap('#btn-adjust');
+    await A.send('Page.bringToFront');
+    await A.tap('#btn-main');
+    await handOver(A, B);
+    await sleep(500);
+    await B.fill('#edit-start', '14:50');
+    await B.tap('#edit-save');
+    assert.equal(await B.txt('#toast-text'), 'Inzwischen woanders beendet.');
+  } finally { await closeTab(B); }
+});
+
+test('Familie: „Nicht mitnehmen“ sagt vorher, was passiert, und lässt sich später nachholen', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00', state([entry('m1', '2026-12-19T10:05:00', '2026-12-19T10:30:00', 'R')]));
+  await join(A, f.code, 'Mama');
+  const B = await phone(OMA);
+  try {
+    await B.js(`localStorage.setItem(${JSON.stringify(KEY)}, ${JSON.stringify(JSON.stringify(state([entry('p1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')], [diaper('p2', '2026-12-19T09:00:00', 'N')])))});`);
+    await B.reload();
+    await B.tap('#btn-settings');
+    assert.equal(await B.shown('#btn-old'), false, 'ohne Anlass kein zusätzlicher Knopf');
+    await B.tap('#btn-join');
+    assert.equal(await B.txt('#join-keep-note'), '');
+    await B.fill('#join-code', f.code);
+    await B.tap('#join-form [data-name="Papa"]');
+    await B.tap('#keep-no');
+    assert.equal(await B.txt('#join-keep-note'), 'Dann verschwinden sie hier aus dem Verlauf. In den Einstellungen kannst du sie später noch dazuholen.');
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.all('.row')).length === 1);
+    await sleep(700);
+    await B.tap('#btn-settings');
+    assert.equal(await B.txt('#btn-old'), 'Frühere Einträge dazuholen (2)');
+    await B.tap('#btn-old');
+    assert.equal(await B.txt('#btn-old'), 'Wirklich dazuholen?');
+    assert.equal((await B.store()).entries.length, 1, 'erst der zweite Tipp zählt');
+    await sleep(650);
+    await B.tap('#btn-old');
+    assert.equal(await B.txt('#import-status'), '2 Einträge sind wieder da.');
+    assert.equal(await B.shown('#btn-old'), false);
+    let s = await B.store();
+    assert.deepEqual([s.entries.map((e) => e.id), s.diapers.map((d) => d.id)], [['p1', 'm1'], ['p2']]);
+    assert.equal(await B.js(`return Object.keys(localStorage).some((k) => k.includes('.allein.'));`), false, 'die Kopie hat ihren Dienst getan');
+    await B.tap('#set-close');
+    await handOver(B, A);
+    await until('kommt nicht bei Mama an', async () => (await A.store()).entries.length === 2);
+    assert.deepEqual([A.problems, B.problems], [[], []]);
+  } finally { await closeTab(B); }
+});
+
+test('Familie: zwei Tagebücher auf einem Handy (zwei Enkel) – die Einträge des einen werden im anderen nie angeboten', async () => {
+  const one = newFamily(), two = newFamily();
+  await A.fresh('2026-12-19T15:00:00', state([entry('a1', '2026-12-19T10:05:00', '2026-12-19T10:30:00', 'R')]));
+  await join(A, one.code, 'Oma');
+  await until('noch nicht abgeglichen', async () => (await A.store('stillen.familie.v1')).familie !== '');
+  const leave = async () => { await A.tap('#btn-settings'); await A.tap('#btn-leave'); await sleep(650); await A.tap('#btn-leave'); await sleep(700); };
+  // getrennt weiter eingetragen: Das steht nur auf diesem Handy
+  await leave();
+  await A.tap('#btn-diaper');
+  await A.tap('#kind-N');
+  assert.equal((await A.store()).diapers.length, 1);
+  const change = async (code) => {
+    await sleep(700);
+    await A.tap('#btn-settings');
+    await A.tap('#btn-join');
+    await A.fill('#join-code', code);
+    await A.tap('#join-form [data-name="Oma"]');
+    if (!(await A.pressed('#keep-no')) && await A.shown('#join-keep')) await A.tap('#keep-no');
+    await A.tap('#join-save');
+    await sleep(500);
+    if (await A.openDialog()) {   // „Das ist ein anderes Tagebuch als bisher …“
+      assert.equal(await A.pressed('#keep-no'), true, 'nie ungefragt vermischen');
+      assert.match(await A.txt('#join-keep-note'), /^Dann verschwind(et er|en sie) hier aus dem Verlauf\. Zurück komm(t er|en sie), wenn du dich wieder mit dem bisherigen Tagebuch verbindest\.$/);
+      await sleep(300);
+      await A.tap('#join-save');
+    }
+    await until('verbindet nicht', async () => (await A.store('stillen.familie.v1')).code === code.replace(/-/g, '') && (await A.store('stillen.familie.v1')).familie !== '');
+  };
+  await change(two.code);
+  let s = await A.store();
+  assert.deepEqual([s.entries.length, s.diapers.length], [0, 0]);
+  await sleep(700);
+  await A.tap('#btn-settings');
+  assert.equal(await A.shown('#btn-old'), false, 'im Tagebuch des anderen Kindes');
+  await A.tap('#set-close');
+  await sleep(700);
+  await leave();
+  await change(one.code);
+  await until('Eintrag vom Server fehlt', async () => (await A.store()).entries.length === 1);
+  assert.equal((await A.store()).diapers.length, 0);
+  await sleep(700);
+  await A.tap('#btn-settings');
+  assert.equal(await A.txt('#btn-old'), 'Früheren Eintrag dazuholen');
+  await A.tap('#btn-old');
+  await sleep(650);
+  await A.tap('#btn-old');
+  assert.equal(await A.txt('#import-status'), '1 Eintrag ist wieder da.');
+  assert.equal((await A.store()).diapers.length, 1);
+  await A.tap('#set-close');
+});
+
+test('Familie: Im Browser verbunden, dann aufs Symbol: Die neue App bekommt den Familien-Code mit', async () => {
+  const f = newFamily(), B = await Tab.open();
+  const go = async (url) => { await B.js('window.__alt = true;').catch(() => {}); await B.send('Page.navigate', { url: 'about:blank' }); await B.send('Page.navigate', { url }); await sleep(250); await B.ready(); };
+  const lastStep = () => B.js(`const l = document.querySelectorAll('#guide li'); return l[l.length - 1].textContent.replace(/\\s+/g, ' ').trim();`);
+  try {
+    await B.send('Emulation.setUserAgentOverride', { userAgent: HANDYS['iPhone, Safari 27'][1], platform: 'iPhone' });
+    await go(OMA);
+    await B.js(`localStorage.clear(); sessionStorage.setItem('stillen.browser', '1');`);
+    // über die Einladung im Browser verbunden: Der Code steht danach nicht mehr in der Adresse
+    await go(OMA + 'mitmachen.html#' + f.code);
+    await B.tap('#install-continue');
+    await until('Verbinden öffnet nicht', async () => (await B.openDialog()) === 'dlg-join');
+    await sleep(650);
+    await B.tap('#join-form [data-name="Oma"]');
+    await B.tap('#join-save');
+    await until('verbindet nicht', async () => (await B.txt('#family-line')) === 'Gemeinsames Tagebuch · Oma');
+    assert.equal(await B.js('return location.hash;'), '');
+    await until('Kurzmeldung bleibt', async () => !(await B.shown('#toast')));
+    // der Hinweis oben bringt ihn wieder hinein, denn das Symbol merkt sich genau diese Adresse
+    await B.tap('#install-banner');
+    assert.equal(await B.js('return location.pathname + location.hash;'), '/stillen/mitmachen.html#' + f.code);
+    assert.equal(await B.txt('#install-title'), 'Stillen auf den Home-Bildschirm');
+    assert.match(await lastStep(), /tippe an, wer du bist/);
+    await B.tap('#install-continue');
+    assert.equal(await B.js('return location.pathname + location.hash;'), '/stillen/mitmachen.html', 'danach steht der Code nicht mehr in der Adresse');
+    // dasselbe von der normalen Seite aus (dort nähme das Symbol den Code nie mit)
+    await go(OMA);
+    assert.equal(await B.shown('#install'), false);
+    await B.js('window.__alt = true;');
+    await B.tap('#install-banner');
+    await B.ready();
+    assert.equal(await B.js('return location.pathname + location.hash;'), '/stillen/mitmachen.html#' + f.code);
+    assert.equal(await B.shown('#install'), true, 'die Anleitung ist gleich offen');
+    assert.equal(await B.js(`return document.querySelectorAll('link[rel="manifest"]').length;`), 0);
+    assert.equal(await B.txt('#install-title'), 'Stillen auf den Home-Bildschirm');
+    await B.tap('#install-continue');
+    assert.equal(await B.js('return location.pathname + location.hash;'), '/stillen/mitmachen.html');
+    await go(OMA + 'mitmachen.html#' + f.code);
+    assert.equal(await B.shown('#install'), false, 'nur dieses eine Mal');
+    // Verbindung trennen nimmt den Code auch aus der Adresse
+    await B.tap('#btn-settings');
+    await B.tap('#btn-leave');
+    await sleep(650);
+    await B.tap('#btn-leave');
+    assert.equal(await B.js('return location.pathname + location.hash;'), '/stillen/mitmachen.html');
+    // so startet das neue Symbol: leerer Speicher, Adresse mit Code
+    const { identifier } = await B.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'standalone', { get: () => true });` });
+    await B.js('localStorage.clear(); sessionStorage.clear();');
+    await go(OMA + 'mitmachen.html#' + f.code);
+    assert.deepEqual([await B.openDialog(), await B.val('#join-code')], ['dlg-join', f.code]);
+    await B.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    assert.deepEqual(B.problems, []);
+  } finally { await closeTab(B); }
+});
+
+test('Familie: „Auswertung zeigen“ gleich nach dem Verbinden ohne Netz – sagt, was fehlt, und geht danach von selbst', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00');
+  await join(A, f.code, 'Mama');
+  await until('noch nicht abgeglichen', async () => (await A.store('stillen.familie.v1')).ansehen !== '');
+  try {
+    await offline(A, true);
+    await A.js(`const k = 'stillen.familie.v1', s = JSON.parse(localStorage.getItem(k)); s.ansehen = ''; localStorage.setItem(k, JSON.stringify(s));`);
+    await A.tap('#btn-settings');
+    await A.tap('#btn-share');
+    await until('sagt nichts', async () => (await A.txt('#family-status')) === 'Dafür braucht es einmal kurz Internet. Bitte gleich noch einmal versuchen.');
+    assert.equal(await A.openDialog(), 'dlg-settings');
+    await offline(A, false);
+    await A.js(`document.getElementById('btn-share').click();`);
+    await until('geht nicht von selbst weiter', async () => (await A.openDialog()) === 'dlg-share');
+    assert.equal(await A.txt('#share-code'), f.read);
+    await sleep(660);
+    await A.tap('#share-close');
+  } finally { await offline(A, false); A.problems.length = 0; }
+});
+
+test('Familie: „Link verschicken“ gibt den richtigen Link weiter, sonst wird er kopiert oder steht da', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00');
+  await join(A, f.code, 'Mama');
+  await until('noch nicht abgeglichen', async () => (await A.store('stillen.familie.v1')).ansehen !== '');
+  const invite = BASE + 'mitmachen.html#' + f.code, view = BASE + 'auswertung.html#' + f.read;
+  const open = async (btn) => { await A.tap('#btn-settings'); await A.tap(btn); await until('Fenster fehlt', async () => (await A.openDialog()) === 'dlg-share'); await sleep(660); };
+  // iPhone: Teilen-Fenster. Titel und Link sind das, was Oma in ihrer Nachricht sieht.
+  await A.js(`window.__sent = []; navigator.share = (x) => { window.__sent.push(x); return Promise.reject(new DOMException('abgebrochen', 'AbortError')); };`);
+  await open('#btn-invite');
+  await A.tap('#share-send');
+  assert.equal(await A.txt('#share-status'), '', 'abgebrochen: keine falsche Meldung');
+  await A.tap('#share-close');
+  await open('#btn-share');
+  await A.tap('#share-send');
+  assert.deepEqual(await A.js('return window.__sent;'), [{ title: 'Stillen – gemeinsames Tagebuch', url: invite }, { title: 'Stillen – Auswertung', url: view }]);
+  // ohne Teilen-Fenster (Computer): kopieren; geht auch das nicht, steht der Link da
+  await A.js(`navigator.share = undefined; window.__copied = ''; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve(); } } });`);
+  await A.tap('#share-send');
+  assert.deepEqual([await A.txt('#share-status'), await A.js('return window.__copied;')], ['Link kopiert.', view]);
+  await A.js(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });`);
+  await A.tap('#share-send');
+  assert.equal(await A.txt('#share-status'), view);
+  assert.equal(await A.js(`const e = document.querySelector('#dlg-share .sheet-inner'); return e.scrollWidth <= e.clientWidth + 1;`), true, 'der lange Link sprengt das Fenster nicht');
+  await A.tap('#share-close');
+  await A.reload();
 });
 
 test('Familie: Einladung am iPhone – Anleitung, neues Symbol, Name wählen; woanders geht es direkt weiter', async () => {
@@ -2386,6 +2827,7 @@ test('Familie: Einladung am iPhone – Anleitung, neues Symbol, Name wählen; wo
     await B.js('sessionStorage.clear();');
     await go(invite); await B.ready();
     assert.deepEqual([await B.shown('#install'), await B.shown('#install-banner'), await B.openDialog()], [false, true, '']);
+    assert.equal(await B.js('return location.hash;'), '#' + f.code, 'am iPhone bleibt er stehen: Das neue Symbol merkt sich die Adresse');
     await B.tap('#install-banner');
     assert.deepEqual([await B.txt('#install-title'), await B.txt('#install-continue'), await B.shown('#install-note')], ['Stillen auf den Home-Bildschirm', 'Weiter im Browser', false]);
     await B.tap('#install-continue');
@@ -2607,6 +3049,8 @@ test('Familie: neue Codes für dasselbe Tagebuch; Wechsel in ein anderes vermisc
   await until('merkt es nicht', async () => /gilt nicht mehr/.test(await A.txt('#family-line')));
   await A.tap('#btn-settings');
   assert.deepEqual([await A.shown('#btn-join'), await A.shown('#btn-invite'), await A.shown('#btn-share'), await A.shown('#btn-leave')], [true, false, false, true]);
+  assert.match(await A.txt('#family-hint'), /^Der Familien-Code gilt nicht mehr\. Verbinde dich mit dem neuen Code/);
+  assert.equal(await A.shown('#family-status'), false, 'schickt niemanden in die Einstellungen, der schon dort ist');
   assert.equal(await A.txt('#backup-where'), 'Die Einträge liegen auf diesem Gerät.');
   assert.equal((await A.all('.row')).length, 1, 'die Einträge bleiben zu sehen');
   // solange der alte Code nicht mehr gilt, geht es auf dem Handy normal weiter: löschen und neu eintragen
@@ -2713,6 +3157,7 @@ test('Auswertung aus der App heraus: Zahlen, Tage, Zeitraum', async () => {
     assert.deepEqual((await A.all('#table tr')).slice(0, 2), ['Heute212:34141955', 'Gestern23:528011']);
     // anderer Tag, längerer Zeitraum
     await A.tap('.d-row:nth-of-type(2)');
+    await sleep(600);   // rollt sanft zur Liste
     assert.equal(await A.txt('#list-title'), 'Gestern im Einzelnen');
     assert.equal((await A.all('.ev')).length, 4);
     await A.tap('.range [data-days="30"]');
@@ -2855,12 +3300,204 @@ test('Auswertung über den QR-Code: sieht alles, ändert nichts, aktualisiert si
     assert.match(await V.txt('#ask-note'), /gilt nicht/);
     assert.equal(await V.shown('#main'), false);
     V.problems.length = 0;
+    await V.fill('#ask-code', 'Schau mal: ' + GAST + 'auswertung.html#' + f.read);   // ganze Nachricht eingefügt
+    assert.equal(await V.val('#ask-code'), f.read, 'im Feld steht nur der Code');
     await V.fill('#ask-code', f.read.toLowerCase());
     await V.tap('#ask .primary');
     await until('Code von Hand geht nicht', async () => V.shown('#main'));
     V.problems = V.problems.filter((x) => !/ 401 /.test(x));   // die Absage auf den falschen Code war gewollt
     assert.deepEqual(V.problems, []);
   } finally { await offline(V, false).catch(() => {}); await closeTab(V); }
+});
+
+test('Auswertung: „Zuletzt“ nennt jede Uhrzeit einmal; Zeiger zeigt den Eintrag; Tag antippen', async () => {
+  const open = async (data) => {
+    await A.goto(BASE);
+    await A.fresh('2026-12-19T15:00:00', data);
+    await A.js(`window.__alt = true; location.href = 'auswertung.html';`);
+    await sleep(200);
+    await statsReady(A);
+    return A.js(`return [...document.querySelectorAll('.now dd')].map((x) => [...x.childNodes].map((n) => n.textContent.trim()).filter(Boolean));`);
+  };
+  try {
+    // heute und gestern Abend: wie lange her, darunter die Uhrzeit
+    assert.deepEqual(await open(state([entry('e1', '2026-12-18T22:00:00', '2026-12-18T22:25:00', 'L')], [diaper('d1', '2026-12-19T14:50:00', 'NS')], { bottles: [bottle('b1', '2026-12-18T15:01:00', 60)] })),
+      [['vor 17 Std', '22:00 – 22:25 · Links'], ['vor 23 Std 59 Min', '15:01 · 60 ml'], ['vor 10 Min', '14:50 · beides']]);
+    // länger als einen Tag her: Die Uhrzeit steht schon oben
+    const old = await open(state([entry('e1', '2026-12-17T10:00:00', '2026-12-17T10:20:00', '')], [diaper('d1', '2026-12-18T14:59:00', 'N')], { bottles: [bottle('b1', '2026-12-10T08:15:00', 90)] }));
+    for (const [first, second, time] of [[old[0][0], old[0][1], '10:00'], [old[1][0], old[1][1], '8:15'], [old[2][0], old[2][1], '14:59']]) {
+      assert.ok(first.includes(time), first);
+      assert.ok(!second.includes(time), second);
+    }
+    assert.deepEqual(old.map((x) => x[1]), ['bis 10:20', '90 ml', 'nass']);
+    // mit der Maus am Computer
+    await open(RICH());
+    const at = await A.js(`const m = document.querySelector('.d-row .m.pre'); m.scrollIntoView({ block: 'center' }); const r = m.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 };`);
+    await A.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+    await sleep(60);
+    assert.match(await A.txt('#tip'), /^\d\d?:\d\dPre-Milch · \d+ ml$/);
+    assert.equal(await A.js(`const r = document.getElementById('tip').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0;`), true);
+    await A.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+    await sleep(60);
+    assert.equal(await A.shown('#tip'), false);
+    // jeden Tag antippen: Die Liste darunter gehört zu ihm
+    const names = await A.js(`return [...document.querySelectorAll('.d-row')].map((r) => r.getAttribute('aria-label').split(':')[0]);`);
+    assert.equal(names.length, 7);
+    for (let i = 0; i < names.length; i++) {
+      await A.tap(`.d-row:nth-of-type(${i + 1})`);
+      await sleep(600);   // rollt sanft zur Liste
+      assert.equal(await A.txt('#list-title'), names[i] + ' im Einzelnen');
+      assert.deepEqual(await A.js(`return [...document.querySelectorAll('.d-row')].map((r) => r.getAttribute('aria-pressed'));`), names.map((_, k) => String(k === i)));
+    }
+  } finally { await A.goto(BASE); }
+});
+
+test('Auswertung: Tag antippen – danach sind seine Einträge zu sehen, nicht nur die Überschrift', async () => {
+  const data = state([], []);
+  for (let d = 0; d < 32; d++) for (let i = 0; i < 6; i++) {
+    const at = ts('2026-12-19T00:30:00') - d * 24 * HOUR + i * 2 * HOUR;
+    data.entries.push({ id: `e${d}-${i}`, start: at, end: at + 20 * MIN, side: 'L' });
+  }
+  const seen = (row) => `const w = d.defaultView, box = (e) => e.getBoundingClientRect(), inside = (e) => box(e).top >= 0 && box(e).bottom <= w.innerHeight;
+    return { title: d.getElementById('list-title').textContent, shows: inside(d.getElementById('list-title')), entries: [...d.querySelectorAll('.ev')].filter(inside).length, day: inside(d.querySelectorAll('.d-row')[${row}]) };`;
+  const check = async (run, tapRow, days, row, dayStays) => {
+    await run(`d.querySelector('.range [data-days="${days}"]').click(); d.defaultView.scrollTo(0, 0);`);
+    await sleep(80);
+    await tapRow(row);
+    await sleep(900);   // rollt sanft
+    const x = await run(seen(row));
+    assert.ok(x.shows && x.entries >= 3, `${days} Tage, Zeile ${row + 1}: ${JSON.stringify(x)}`);
+    if (dayStays) assert.ok(x.day, `${days} Tage, Zeile ${row + 1}: Der angetippte Tag soll zu sehen bleiben`);
+  };
+  try {
+    await A.viewport(402, 874, { top: 62, bottom: 34 });
+    await A.fresh('2026-12-19T15:00:00', data);
+    // in der App
+    await A.tap('#btn-stats');
+    const inFrame = (body) => A.js(`const d = document.querySelector('#dlg-stats iframe').contentDocument; ${body}`);
+    await until('Auswertung erscheint nicht', async () => inFrame(`return !!d && d.querySelectorAll('.d-row').length === 7;`));
+    const tapInFrame = async (row) => {
+      const p = await inFrame(`const e = d.querySelectorAll('.d-row')[${row}]; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(), f = document.querySelector('#dlg-stats iframe').getBoundingClientRect(); return { x: f.left + r.left + 30, y: f.top + r.top + r.height / 2 };`);
+      await sleep(60);
+      await A.rawTap(p.x, p.y);
+    };
+    for (const [days, row, stays] of [[7, 0, true], [7, 3, true], [7, 6, true], [14, 1, false], [30, 15, false], [30, 29, true]]) await check(inFrame, tapInFrame, days, row, stays);
+    await A.tap('#stats-close');
+    // die Seite für sich, wie Oma sie sieht
+    await A.js(`window.__alt = true; location.href = 'auswertung.html';`);
+    await sleep(200);
+    await statsReady(A);
+    const here = (body) => A.js(`const d = document; ${body}`);
+    for (const [days, row, stays] of [[7, 0, true], [7, 6, true], [30, 15, false]]) await check(here, (r) => A.tap(`.d-row:nth-of-type(${r + 1})`), days, row, stays);
+    assert.ok(await here(`return d.getElementById('list-title').getBoundingClientRect().top >= 62;`), 'nicht unter der Uhr des Handys');
+  } finally { await A.viewport(375, 812); await A.goto(BASE); }
+});
+
+test('Auswertung: viele Windeln, lange Namen, Stillen über Mitternacht', async () => {
+  const open = async (when, data, who) => {
+    await A.goto(BASE);
+    await A.fresh(when, data);
+    await A.js(`${who ? `localStorage.setItem('stillen.familie.v1', JSON.stringify({ v: 1, code: '0000-0000-0000-0000', name: 'Mama', epoche: '', nr: 0, stand: ${JSON.stringify(who)}, zeit: {}, weg: {}, letzter: 1 }));` : ''}
+      window.__alt = true; location.href = 'auswertung.html';`);
+    await sleep(200);
+    await statsReady(A);
+  };
+  const wet = (n) => Array.from({ length: n }, (_, i) => diaper('w' + i, `2026-12-19T0${i}:10:00`, 'N'));
+  try {
+    for (const [n, text] of [[0, '0von etwa 6'], [6, '6von etwa 6'], [7, '7Stück'], [9, '9Stück']]) {
+      await open('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T12:05:00', '2026-12-19T12:30:00', 'L')], wet(n)));
+      assert.equal(await A.txt('#tiles .tile:nth-child(3) .t-value'), text);
+      assert.equal(await A.js(`return document.querySelectorAll('.meter .on').length;`), Math.min(n, 6));
+    }
+    // 23:50 bis 0:12, angesehen um 0:20
+    await open('2026-12-19T00:20:00', state([entry('e1', '2026-12-18T23:50:00', '2026-12-19T00:12:00', 'L')]));
+    assert.equal(await A.txt('#list'), 'Das Stillen über Mitternacht zählt zum Tag davor.');
+    await A.tap('.d-row:nth-of-type(2)');
+    assert.equal((await A.all('.ev')).length, 1);
+    await open('2026-12-19T00:20:00', state([], [diaper('w1', '2026-12-18T20:00:00', 'N')]));
+    assert.equal(await A.txt('#list'), 'Für diesen Tag ist nichts eingetragen.');
+    // lange Namen lassen dem Text seinen Platz
+    for (const w of [320, 375, 402, 700]) {
+      await A.viewport(w, 800);
+      await open('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T12:05:00', '2026-12-19T13:40:00', 'LR')], wet(2)), { e1: [1, 'x', 'Hebamme Frau Schneider'], w0: [2, 'x', 'Mama'], w1: [3, 'x', 'Babysitterin Lena'] });
+      const rows = await A.js(`return [...document.querySelectorAll('.ev')].map((r) => { const t = r.querySelector('.e-text').getBoundingClientRect(), b = r.querySelector('.e-by').getBoundingClientRect(); return [Math.round(r.getBoundingClientRect().height), b.width > 20 && (b.left >= t.right || b.top >= t.bottom - 1)]; });`);
+      assert.equal(rows.length, 3);
+      for (const [h, apart] of rows) assert.ok(h <= 80 && apart, `${w} px: ${JSON.stringify(rows)}`);
+    }
+  } finally {
+    await A.viewport(375, 812);
+    await A.js(`localStorage.removeItem('stillen.familie.v1');`);
+    await A.goto(BASE);
+    // Den Code dieser Familie gibt es nicht, der Server lehnt ihn zu Recht ab
+    A.problems = A.problems.filter((x) => !/status of 401 .*\/abgleich$/.test(x));
+  }
+});
+
+test('Auswertung mit Code bei schlechtem Netz: sagt, dass geladen wird, und macht weiter, sobald es geht', async () => {
+  const f = newFamily(), now = Date.now();
+  await A.fresh(now, state([], [], { bottles: [{ id: 'b1', time: now - HOUR, ml: 60 }] }));
+  await join(A, f.code, 'Mama');
+  await until('noch nicht abgeglichen', () => A.js(`const s = JSON.parse(localStorage.getItem('stillen.familie.v1')); return s.ansehen !== '' && !Object.keys(s.zeit).length;`));
+  const V = await Tab.open();
+  const slow = (ms) => V.send('Network.enable').then(() => V.send('Network.emulateNetworkConditions', { offline: false, latency: ms, downloadThroughput: -1, uploadThroughput: -1 }));
+  try {
+    // Code eintippen ohne Netz: rote Meldung, danach kommt die Auswertung von selbst
+    await V.send('Page.navigate', { url: GAST + 'auswertung.html' });
+    await sleep(200);
+    await V.js(`localStorage.clear(); window.__alt = true; location.reload();`);
+    await sleep(200);
+    await until('fragt nicht nach dem Code', async () => V.shown('#ask').catch(() => false));
+    assert.equal(await V.shown('#loading'), false);
+    await offline(V, true);
+    await V.fill('#ask-code', f.read);
+    await V.tap('#ask-go');
+    await until('sagt nichts', async () => V.shown('#error-bar'));
+    assert.equal(await V.txt('#ask-go'), 'Ansehen');
+    await offline(V, false);
+    await V.js(`window.dispatchEvent(new Event('online'));`);
+    await until('kommt nicht von selbst', async () => V.shown('#main'));
+    assert.deepEqual([await V.shown('#ask'), await V.shown('#error-bar')], [false, false]);
+    assert.match((await V.all('.now dd'))[1], /^vor 1 Std( 1 Min)?\d\d:\d\d · 60 ml$/);
+    // langsames Netz: Beim Eintippen und beim Öffnen des Links steht da, dass geladen wird
+    await V.js(`localStorage.clear(); window.__alt = true; location.reload();`);
+    await sleep(200);
+    await until('fragt nicht nach dem Code', async () => V.shown('#ask').catch(() => false));
+    await slow(1500);
+    await V.fill('#ask-code', f.read);
+    await V.tap('#ask-go');
+    assert.equal(await V.txt('#ask-go'), 'Lädt …');
+    await until('lädt nicht', async () => V.shown('#main'));
+    await slow(0);
+    await V.send('Network.setBlockedURLs', { urls: [] });
+    await V.js(`const real = window.fetch; localStorage.clear(); window.__alt = true; location.href = 'auswertung.html?langsam#${f.read}';`);
+    const { identifier } = await V.send('Page.addScriptToEvaluateOnNewDocument', { source: `const real = window.fetch; window.fetch = (...a) => new Promise((r) => setTimeout(r, 1200)).then(() => real(...a));` });
+    await V.send('Page.reload');
+    await sleep(700);
+    assert.deepEqual([await V.shown('#loading'), await V.txt('#loading'), await V.js(`return getComputedStyle(document.getElementById('loading')).opacity;`)], [true, 'Wird geladen …', '1']);
+    await until('lädt nicht', async () => V.shown('#main'));
+    assert.equal(await V.shown('#loading'), false);
+    await V.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  } finally { await offline(V, false).catch(() => {}); await closeTab(V); }
+});
+
+test('Auswertung: ein anderer QR-Code bei offener Seite zeigt das andere Tagebuch', async () => {
+  const one = newFamily(), two = newFamily(), now = Date.now();
+  for (const [f, ml] of [[one, 60], [two, 120]]) {
+    await A.fresh(now, state([], [], { bottles: [{ id: 'b' + ml, time: now - HOUR, ml }] }));
+    await join(A, f.code, 'Mama');
+    await until('noch nicht abgeglichen', () => A.js(`const s = JSON.parse(localStorage.getItem('stillen.familie.v1')); return s.ansehen !== '' && !Object.keys(s.zeit).length;`));
+  }
+  const V = await Tab.open();
+  try {
+    await V.send('Page.navigate', { url: GAST + 'auswertung.html#' + one.read });
+    await sleep(200);
+    await statsReady(V);
+    await until('zeigt das erste nicht', async () => /60 ml$/.test((await V.all('.now dd'))[1] || ''));
+    await V.js(`location.hash = '#${two.read}';`);
+    await until('zeigt das zweite nicht', async () => /120 ml$/.test((await V.all('.now dd'))[1] || ''));
+    assert.equal(await V.txt('#tiles .tile:nth-child(2) .t-value'), '120ml', 'nichts vom ersten mitgezählt');
+    assert.deepEqual(V.problems, []);
+  } finally { await closeTab(V); }
 });
 
 test('Auswertung auf allen Bildschirmgrößen, hell und dunkel: nichts abgeschnitten, gut lesbar', async () => {
@@ -2931,7 +3568,7 @@ test('Auswertung auf allen Bildschirmgrößen, hell und dunkel: nichts abgeschni
 
 test('Bedienhilfen: Namen, Beschriftungen, keine doppelten Kennungen', async () => {
   await A.fresh('2026-12-19T15:00:00', RICH());
-  const found = await A.js(`
+  const CHECK = `
     const out = [];
     if (document.documentElement.lang !== 'de') out.push('Sprache fehlt');
     const ids = {};
@@ -2944,6 +3581,8 @@ test('Bedienhilfen: Namen, Beschriftungen, keine doppelten Kennungen', async () 
     }
     for (const el of document.querySelectorAll('input, select')) {
       if (!document.querySelector('label[for="' + el.id + '"]')) out.push('Feld ohne Beschriftung: ' + el.id);
+      // Codes und Namen: Die Autokorrektur des iPhones ändert sie sonst heimlich beim Weitertippen
+      if (el.type === 'text' && !el.inputMode && (el.getAttribute('autocorrect') !== 'off' || el.getAttribute('spellcheck') !== 'false' || !el.getAttribute('autocapitalize'))) out.push('Autokorrektur nicht aus: ' + el.id);
     }
     for (const el of document.querySelectorAll('dialog')) {
       const ref = el.getAttribute('aria-labelledby');
@@ -2952,9 +3591,74 @@ test('Bedienhilfen: Namen, Beschriftungen, keine doppelten Kennungen', async () 
     for (const el of document.querySelectorAll('img')) if (!el.hasAttribute('alt')) out.push('Bild ohne alt');
     for (const el of document.querySelectorAll('[aria-labelledby]')) if (!document.getElementById(el.getAttribute('aria-labelledby'))) out.push('aria-labelledby zeigt ins Leere: ' + (el.id || el.className));
     for (const el of document.querySelectorAll('label[for]')) if (!document.getElementById(el.getAttribute('for'))) out.push('label zeigt ins Leere: ' + el.getAttribute('for'));
-    return out;`);
-  assert.deepEqual(found, []);
+    return [out, document.querySelectorAll('button').length, document.querySelectorAll('input[type=text]').length];`;
+  const app = await A.js(CHECK);
+  assert.deepEqual(app[0], []);
+  assert.ok(app[1] >= 40 && app[2] >= 4, 'es wurde wirklich etwas geprüft: ' + app.slice(1));
+  await A.js(`window.__alt = true; location.href = 'auswertung.html';`);
+  await sleep(200);
+  await statsReady(A);
+  try {
+    const stats = await A.js(CHECK);
+    assert.deepEqual(stats[0], []);
+    assert.ok(stats[1] >= 11 && stats[2] === 1, 'es wurde wirklich etwas geprüft: ' + stats.slice(1));
+  } finally { await A.goto(BASE); }
 });
+
+test('iPhone: Überschriften halten Abstand zur Statusleiste, der Kopf der Auswertung sitzt über den Karten', async () => {
+  // Das iPhone zeichnet unter der Statusleiste einen Weichzeichner, der gut 30 px in die Seite reicht
+  const found = [], textBox = (sel) => `(() => { const e = document.querySelector('${sel}'), g = document.createRange(); g.selectNodeContents(e); const r = g.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left }; })()`;
+  let seen = 0;
+  try {
+    for (const [w, h, label, insets] of SIZES) {
+      await A.viewport(w, h, insets);
+      await A.fresh('2026-12-19T15:00:00', RICH());
+      const top = insets.top || 0, check = (what, r) => { seen++; if ((r.top + r.bottom) / 2 - top < 34) found.push(`${label}, ${what}: Mitte nur ${Math.round((r.top + r.bottom) / 2 - top)} px unter der Statusleiste`); };
+      check('Startseite', await A.js(`return ${textBox('h1')};`));
+      await A.tap('#btn-stats');
+      const inFrame = (body) => A.js(`const f = document.querySelector('#dlg-stats iframe'), d = f.contentDocument; ${body}`);
+      await until('Auswertung erscheint nicht', async () => inFrame(`return !!d && !!d.querySelector('.tile') && !d.getElementById('main').hidden;`));
+      const head = await A.js(`return ${textBox('#dlg-stats h2')};`);
+      check('Auswertung', head);
+      const card = await inFrame(`return d.querySelector('.now').getBoundingClientRect().left + f.getBoundingClientRect().left;`);
+      if (Math.abs(card - head.left) > 1.5) found.push(`${label}: Überschrift „Auswertung“ beginnt bei ${Math.round(head.left)}, die Karten bei ${Math.round(card)}`);
+      await A.tap('#stats-close');
+    }
+  } finally { await A.viewport(375, 812); }
+  assert.deepEqual(found, []);
+  assert.equal(seen, 2 * SIZES.length);
+});
+
+test('iPhone: hell und dunkel wechseln, während ein Fenster offen ist – es bleibt sichtbar und an seinem Platz', async () => {
+  const scheme = (value) => A.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+  const { identifier } = await A.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(Navigator.prototype, 'standalone', { get() { return true; } });` });
+  try {
+    await A.send('Emulation.setUserAgentOverride', { userAgent: HANDYS['iPhone, Safari 27'][1], platform: 'iPhone' });
+    await scheme('light');
+    await A.fresh('2026-12-19T15:00:00', RICH());
+    for (const [btn, dlg, close] of [['#btn-settings', 'dlg-settings', '#set-close'], ['#btn-bottle', 'dlg-bottle', '#bottle-cancel']]) {
+      await A.tap(btn);
+      await A.js(`const d = document.getElementById('${dlg}'); window.__log = []; new MutationObserver(() => window.__log.push(d.style.visibility)).observe(d, { attributes: true, attributeFilter: ['style'] });`);
+      for (const value of ['dark', 'light']) {
+        await scheme(value);
+        await sleep(500);
+        assert.deepEqual([await A.openDialog(), await A.js(`return document.getElementById('${dlg}').style.visibility;`), await A.shown(close)], [dlg, '', true]);
+      }
+      assert.deepEqual(await A.js(`return window.__log.filter((x, i, a) => x !== a[i - 1]);`), ['hidden', '', 'hidden', ''], 'kurz ausgeblendet, damit das iPhone die neue Farbe hinter der Uhr annimmt');
+      await A.tap(close);
+    }
+    await scheme('dark');   // ohne Fenster passiert nichts
+    await sleep(100);
+    await A.tap('#btn-main');
+    assert.ok((await A.store()).running);
+  } finally {
+    await A.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    await A.send('Emulation.setEmulatedMedia', { features: [] });
+    await A.send('Emulation.setUserAgentOverride', { userAgent: '' });
+    await A.reload();
+  }
+});
+
 
 test('Hinweis zum Home-Bildschirm nur am iPhone im Browser', async () => {
   const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
@@ -3048,13 +3752,8 @@ const wipeWorker = () => A.js(`for (const r of await navigator.serviceWorker.get
 
 test('Umstieg von der ersten Fassung (1.0): Seite und Daten bleiben heil', async () => {
   const LEGACY = 'fec5c98';
-  let names;
-  try {
-    names = execFileSync('git', ['-C', ROOT, 'ls-tree', '--name-only', LEGACY, 'docs/'], { encoding: 'utf8' }).split('\n').filter(Boolean).map((n) => n.replace(/^docs\//, ''));
-  } catch (e) {
-    console.log('      (übersprungen: alte Fassung nicht im Verlauf gefunden)');
-    return;
-  }
+  const names = execFileSync('git', ['-C', ROOT, 'ls-tree', '--name-only', LEGACY, 'docs/'], { encoding: 'utf8' }).split('\n').filter(Boolean).map((n) => n.replace(/^docs\//, ''));
+  assert.ok(names.includes('index.html'), 'die alte Fassung fehlt im Verlauf');
   const keep = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-neu-'));
   fs.cpSync(site, keep, { recursive: true });
   const fill = (from) => {
@@ -3337,7 +4036,7 @@ async function waitFor(url, what) {
 }
 
 // Verteilt die Tests so, dass alle Teile etwa gleich lange brauchen. Grobe Dauer in Sekunden, wo sie über 10 liegt:
-const DAUER = { 'Anleitung: je': 20, 'Anleitung an': 9, 'Anleitung auf': 8, 'Familie: Einladung': 9, 'Familie': 20, 'Auswertung über': 16, 'Auswertung': 6, 'Doppeltipps': 42, 'Lesbarkeit': 38, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 32, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
+const DAUER = { 'iPhone: Überschriften': 18, 'Auswertung: Tag': 12, 'Auswertung in': 11, 'Tipp neben': 15, 'Lange Sitzung': 10, 'Anleitung: je': 20, 'Anleitung an': 9, 'Anleitung auf': 8, 'Familie: Einladung': 9, 'Familie': 20, 'Auswertung über': 16, 'Auswertung': 6, 'Doppeltipps': 42, 'Lesbarkeit': 38, 'Zwei Fenster': 21, 'Pre-Milch': 21, 'Nachtragen': 17, 'Wickeln: notieren': 17, 'Darstellung': 32, 'Große Korrekturen': 13, 'Beschädigter': 11, 'Kurz nach': 10, 'Update': 10 };
 function teil(list) {
   const cost = (t) => { const k = Object.keys(DAUER).find((n) => t.name.startsWith(n)); return k ? DAUER[k] : 6; };
   const parts = Array.from({ length: TEIL[1] }, () => ({ sum: 0, set: new Set() }));
@@ -3351,8 +4050,8 @@ function teil(list) {
 
 async function main() {
   if (!fs.existsSync(CHROME)) {
-    console.log('Google Chrome fehlt – Browser-Test übersprungen.');
-    process.exit(0);
+    console.error('Google Chrome fehlt – ohne ihn lässt sich die App nicht prüfen.');
+    process.exit(1);
   }
   site = fs.mkdtempSync(path.join(os.tmpdir(), 'stillen-seite-'));
   fs.cpSync(path.join(ROOT, 'docs'), site, { recursive: true });

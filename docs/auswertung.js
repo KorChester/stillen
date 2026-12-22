@@ -5,7 +5,7 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich;
-  var BUILD = '1.3.4-5393b774';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.5-75005fdf';   // setzt werkzeuge/version.mjs
   var RELOAD_KEY = 'stillen.neu-laden';
   var VIEW_KEY = 'stillen.ansehen.v1';
   var INSTEAD_KEY = 'stillen.ansehen.statt.v1';   // Code in der Adresse, für den ein neuerer eingetippt wurde
@@ -91,6 +91,12 @@
     document.querySelectorAll('.range button').forEach(function (b) { b.setAttribute('aria-pressed', Number(b.getAttribute('data-days')) === n ? 'true' : 'false'); });
   }
 
+  // Solange noch gar nichts da ist: sagen, dass geladen wird
+  function waiting(on) {
+    $('loading').hidden = !on || !$('ask').hidden;
+    setText($('ask-go'), on ? 'Lädt …' : 'Ansehen');
+  }
+
   function load() {
     if (!code) {
       var st = storage ? G.load(storage) : null;
@@ -103,6 +109,7 @@
       return;
     }
     if (db) render();   // schon einmal die Zeiten auffrischen („vor 5 Min“), das Neue kommt gleich dazu
+    waiting(!db && !problem);
     if (busy) { again = true; return; }
     busy = true;
     var span = want, asked = code;
@@ -114,6 +121,7 @@
       busy = false;
       again = false;
       if (code !== asked) { load(); return; }   // inzwischen einen anderen Code eingegeben
+      waiting(false);
       if (r.ok) {
         db = r.db;
         von = r.von;
@@ -124,6 +132,7 @@
         keepCode();
       } else if (r.error === 'code') {
         db = null;
+        problem = '';
         try { if (saved(VIEW_KEY) === code) storage.removeItem(VIEW_KEY); } catch (e) { /* egal */ }
         ask('Dieser Code gilt nicht (mehr). Bitte nach dem aktuellen fragen.');
         return;
@@ -175,11 +184,13 @@
       r.appendChild(dd);
       box.appendChild(r);
     }
+    // Nach einem Tag nennt schon die große Zeile die Uhrzeit, dann hier nicht noch einmal
+    function clock(ts, then) { return L.minutesBetween(ts, now) < 24 * 60 ? L.clock(ts) + then : ''; }
     var e = db.entries[0], p = db.bottles[0], w = db.diapers[0], run = db.running;
     if (run && now - run.start < 12 * L.HOUR) row('S', 'Stillt gerade', 'seit ' + L.clock(run.start), run.side ? L.sideText(run.side, true) : '');
-    else row('S', 'Gestillt', e ? L.lastText(e.start, now) : 'noch nicht', e ? L.clock(e.start) + ' – ' + L.clock(e.end) + (e.side ? ' · ' + L.sideText(e.side, true) : '') : '');
-    row('P', 'Pre-Milch', p ? L.lastText(p.time, now) : 'noch nicht', p ? L.clock(p.time) + ' · ' + L.mlText(p.ml) : '');
-    row('W', 'Windel', w ? L.lastText(w.time, now) : 'noch nicht', w ? L.clock(w.time) + ' · ' + L.kindText(w.kind) : '');
+    else row('S', 'Gestillt', e ? L.lastText(e.start, now) : 'noch nicht', e ? (clock(e.start, ' – ') || 'bis ') + L.clock(e.end) + (e.side ? ' · ' + L.sideText(e.side, true) : '') : '');
+    row('P', 'Pre-Milch', p ? L.lastText(p.time, now) : 'noch nicht', p ? clock(p.time, ' · ') + L.mlText(p.ml) : '');
+    row('W', 'Windel', w ? L.lastText(w.time, now) : 'noch nicht', w ? clock(w.time, ' · ') + L.kindText(w.kind) : '');
   }
 
   function renderTiles(all) {
@@ -197,7 +208,7 @@
     }
     tile('S', 'Gestillt', t.feeds, 'Mal', y ? 'gestern ' + y.feeds : '');
     tile('P', 'Pre-Milch', t.ml, 'ml', y ? 'gestern ' + y.ml + ' ml' : (t.bottles ? times(t.bottles) : ''));
-    var wet = tile('W', 'Nasse Windeln', t.wet, 'von etwa ' + WET_GOAL, '');
+    var wet = tile('W', 'Nasse Windeln', t.wet, t.wet > WET_GOAL ? 'Stück' : 'von etwa ' + WET_GOAL, '');
     var m = el('div', 'meter');
     m.setAttribute('aria-hidden', 'true');
     for (var i = 0; i < WET_GOAL; i++) m.appendChild(el('i', i < t.wet ? 'on' : ''));
@@ -260,7 +271,10 @@
     var d = all.filter(function (x) { return x.key === chosen; })[0] || all[0];
     setText($('list-title'), d.label + ' im Einzelnen');
     var box = clear($('list'));
-    if (!d.events.length) { box.appendChild(el('p', 'empty', 'Für diesen Tag ist nichts eingetragen.')); return; }
+    if (!d.events.length) {
+      box.appendChild(el('p', 'empty', d.bars.length ? 'Das Stillen über Mitternacht zählt zum Tag davor.' : 'Für diesen Tag ist nichts eingetragen.'));
+      return;
+    }
     var who = {};
     for (var id in von) if (von[id]) who[von[id]] = true;
     var several = Object.keys(who).length > 1;
@@ -314,11 +328,21 @@
 
   /* ---------- Bedienung ---------- */
 
-  function choose(k, scroll) {
+  function choose(k) {
     chosen = k;
     $('chart').querySelectorAll('.d-row').forEach(function (r) { r.setAttribute('aria-pressed', r.getAttribute('data-key') === k ? 'true' : 'false'); });
     renderList(L.dayStats(db, Date.now(), days));
-    if (scroll) $('list-title').scrollIntoView({ block: 'nearest' });
+  }
+
+  // Holt die Liste so weit hoch, dass Einträge zu sehen sind. Passt der angetippte Tag noch mit aufs Bild, bleibt er stehen,
+  // sonst rückt die Überschrift (mit dem Tag darin) nach oben.
+  function showList(row) {
+    var title = $('list-title'), top = title.getBoundingClientRect().top, edge = parseFloat(getComputedStyle(title).scrollMarginTop) || 16;
+    var most = window.innerHeight * 0.6;
+    var want = top - row.getBoundingClientRect().top + edge <= most ? most : edge;
+    if (top <= want) return;
+    var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollBy({ top: top - want, behavior: calm ? 'auto' : 'smooth' });
   }
 
   // Mit der Maus: der Eintrag, der dem Zeiger am nächsten ist
@@ -347,7 +371,9 @@
 
   $('chart').addEventListener('click', function (ev) {
     var r = ev.target.closest('.d-row');
-    if (r) choose(r.getAttribute('data-key'), true);
+    if (!r) return;
+    choose(r.getAttribute('data-key'));
+    showList(r);
   });
   $('chart').addEventListener('pointermove', onHover);
   $('chart').addEventListener('pointerleave', function () { $('tip').hidden = true; });
@@ -359,16 +385,19 @@
       load();
     });
   });
+  $('ask-code').addEventListener('input', function () { G.readCode($('ask-code')); });
   $('ask').addEventListener('submit', function (ev) {
     ev.preventDefault();
-    var c = G.normCode($('ask-code').value.replace(/^.*[#=]/, ''));
+    var c = G.readCode($('ask-code'));
     if (!c) { ask('Der Code hat 16 Zeichen, zum Beispiel ABCD-1234-EFGH-5678.'); return; }
     code = c;
+    problem = '';
     $('ask-note').textContent = '';
+    $('error-bar').hidden = true;
     load();
   });
-  // Steht hier „Code eingeben“, wartet die Seite auf die Eingabe
-  function wake() { if (!document.hidden && $('ask').hidden) load(); }
+  // Steht hier „Code eingeben“, wartet die Seite auf die Eingabe – außer es fehlt nur die Verbindung
+  function wake() { if (!document.hidden && ($('ask').hidden || problem)) load(); }
   window.addEventListener('hashchange', function () { var c = currentCode(); if (c && c !== code) { code = c; db = null; loadedDays = 0; load(); } });
   document.addEventListener('visibilitychange', function () { visibleSince = Date.now(); wake(); });
   window.addEventListener('online', wake);

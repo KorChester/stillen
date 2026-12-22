@@ -109,6 +109,15 @@ test('Formular: Zukunft wird abgelehnt', () => {
   // das Ende darf nie in der Zukunft liegen
   r = L.buildTimes({ date: '2026-12-19', start: '14:05', end: '14:30' }, null, t('2026-12-19T14:20'));
   assert.equal(r.error, 'Das Ende liegt in der Zukunft.');
+  r = L.buildTimes({ date: '2026-12-18', start: '23:45', end: '00:10' }, null, t('2026-12-18T23:50'));
+  assert.equal(r.error, 'Das Ende liegt in der Zukunft.', 'über Mitternacht, nur ein paar Minuten zu früh');
+  // vertauscht: das Ende steht vor dem Beginn, heute wie an früheren Tagen
+  r = L.buildTimes({ date: '2026-12-19', start: '13:30', end: '13:10' }, null, t('2026-12-19T14:00'));
+  assert.equal(r.error, 'Das Ende liegt vor dem Beginn.');
+  r = L.buildTimes({ date: '2026-12-17', start: '13:30', end: '13:10', dateFixed: true }, null, t('2026-12-19T14:00'));
+  assert.equal(r.error, 'Das Ende liegt vor dem Beginn.');
+  r = L.buildTimes({ date: '2026-12-17', start: '02:00', end: '20:00', dateFixed: true }, null, t('2026-12-19T14:00'));
+  assert.equal(r.error, 'Das wären 18 Std. Bitte die Zeiten prüfen.');
   // die laufende Minute geht
   r = L.buildTimes({ date: '2026-12-19', start: '14:20', end: null }, null, t('2026-12-19T14:20:30'));
   assert.equal(r.error, undefined);
@@ -118,7 +127,7 @@ test('Formular: zu lang', () => {
   let r = L.buildTimes({ date: '2026-12-19', start: '08:00', end: '14:00' }, null, t('2026-12-19T20:00'));
   assert.match(r.error, /Das wären 6 Std/);
   r = L.buildTimes({ date: '2026-12-19', start: '14:30', end: '14:00', dateFixed: true }, null, t('2026-12-20T20:00'));
-  assert.match(r.error, /23 Std 30 Min/);
+  assert.equal(r.error, 'Das Ende liegt vor dem Beginn.');
   r = L.buildTimes({ date: '2026-12-19', start: '08:00', end: '13:00' }, null, t('2026-12-19T20:00'));
   assert.equal(r.error, undefined);
 });
@@ -183,7 +192,7 @@ test('Große Korrekturen bleiben am Tag, der im Formular steht', () => {
   assert.deepEqual(B('2026-12-19T21:05', mo, '20:30', '20:50'), [t('2026-12-19T20:30'), t('2026-12-19T20:50')], 'nicht gestern');
   assert.match(B('2026-12-19T21:05', mo, '22:00', '22:20'), /Der Beginn liegt in der Zukunft/);
   // nur der Beginn weit verschoben, Ende unberührt: kein stiller Sprung, sondern Nachfrage
-  assert.equal(B('2026-12-19T21:00', m, '19:00', '06:20'), 'Das Ende liegt in der Zukunft.');
+  assert.equal(B('2026-12-19T21:00', m, '19:00', '06:20'), 'Das Ende liegt vor dem Beginn.');
   assert.deepEqual(B('2026-12-19T21:00', m, '05:50', '06:20'), [t('2026-12-19T05:50'), m.end]);
   // älterer Eintrag: bleibt an seinem Tag
   const old = { start: t('2026-12-10T14:00'), end: t('2026-12-10T14:20') };
@@ -926,13 +935,7 @@ test('Schutz gegen Verschwinden gilt auch für Pre-Milch', () => {
   assert.equal(L.load(s).db.bottles.length, 4);
 });
 test('Fassung 1.1 (echter Code aus dem Verlauf) schreibt nicht in Stand 3, 1.2 liest Stand 2 verlustfrei', () => {
-  let oldCode;
-  try {
-    oldCode = execFileSync('git', ['-C', fileURLToPath(new URL('..', import.meta.url)), 'show', '5d2c4ef:docs/logic.js'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch (e) {
-    console.log('   (übersprungen: Fassung 1.1 nicht im Verlauf gefunden)');
-    return;
-  }
+  const oldCode = execFileSync('git', ['-C', fileURLToPath(new URL('..', import.meta.url)), 'show', '5d2c4ef:docs/logic.js'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   const ctx = { crypto: globalThis.crypto };
   ctx.globalThis = ctx;
   vm.runInNewContext(oldCode, ctx, { filename: 'logic-1.1.js' });

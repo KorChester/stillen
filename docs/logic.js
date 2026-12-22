@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.4-5393b774';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.5-75005fdf';   // setzt werkzeuge/version.mjs
 
   // Stand 2: zusätzlich Windeln („diapers“). Stand 3: zusätzlich Pre-Milch („bottles“, mit Milliliter).
   // Eine ältere App-Fassung schreibt in einen neueren Stand nicht mehr (Schutz „too-new“),
@@ -737,6 +737,10 @@
       if (hasEnd && Math.floor(original.end / MIN) * MIN === end) end = original.end;
       if (end < start) end = start;
     }
+    // Ginge nur über Mitternacht auf und wäre dann viel zu lang: Da liegt das Ende vor dem Beginn. (Lief die Uhr wirklich
+    // über Nacht, stimmt die lange Dauer, und genau die steht dann da.)
+    var overnight = hasEnd && dateValue(original.end) !== dateValue(original.start);
+    if (!overnight && end - start > MAX_MANUAL && dateValue(end) !== dateValue(start)) return { error: 'Das Ende liegt vor dem Beginn.' };
     if (Math.floor(end / MIN) * MIN > now) return { error: 'Das Ende liegt in der Zukunft.' };
     if (end - start > MAX_MANUAL) {
       return { error: 'Das wären ' + durText(minutesBetween(start, end)) + '. Bitte die Zeiten prüfen.' };
