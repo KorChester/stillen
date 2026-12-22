@@ -1,6 +1,6 @@
 /* Stillen – Auswertungsseite. Grundfarben und Schrift kommen aus app.css. */
 :root {
-  --fassung-auswertung: "1.3.0-9ea949a2";
+  --fassung-auswertung: "1.3.0-6bec07a3";
   /* geprüft auf Unterscheidbarkeit, auch bei Farbenblindheit; Form und Zeile unterscheiden zusätzlich */
   --feed: #b5533d;
   --pre: #257de0;
@@ -46,7 +46,7 @@ body.stats { -webkit-user-select: auto; user-select: auto; }
 .tile .t-value small { margin-left: 4px; font-size: 16px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
 .tile .t-sub { margin-top: 2px; font-size: 14px; color: var(--muted); }
 .meter { display: flex; gap: 4px; margin-top: 8px; }
-.meter i { flex: 1 1 0; max-width: 26px; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--dia) 22%, var(--card)); }
+.meter i { flex: 1 1 0; max-width: 26px; height: 8px; border-radius: 4px; background: var(--line); background: color-mix(in srgb, var(--dia) 22%, var(--card)); }   /* ältere iPhones kennen color-mix nicht */
 .meter i.on { background: var(--dia); }
 .meter + .t-sub { margin-top: 7px; }
 

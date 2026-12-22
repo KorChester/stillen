@@ -4,7 +4,7 @@
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR;
   var VERSION = '1.3.0';
-  var BUILD = '1.3.0-9ea949a2';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var BUILD = '1.3.0-6bec07a3';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
