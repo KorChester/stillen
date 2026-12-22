@@ -3,8 +3,8 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
-  var VERSION = '1.3.6';
-  var BUILD = '1.3.6-64fac88b';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var VERSION = '1.3.7';
+  var BUILD = '1.3.7-2916f4d7';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -2115,6 +2115,8 @@
     $('join-code').addEventListener('input', function () {
       if (otherDiary) resetKeep();
       lookUpNames();
+      // Ist der Code vollständig, geht die Tastatur zu: Am iPhone liegt „Verbinden“ sonst unter ihrer Leiste und reagiert nicht
+      if (lastTouchAt > 0 && G.readCode($('join-code'))) $('join-code').blur();
     });
     $('btn-invite').addEventListener('click', function () { openShare(false); });
     $('btn-share').addEventListener('click', function () { openShare(true); });

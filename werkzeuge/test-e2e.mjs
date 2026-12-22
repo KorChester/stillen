@@ -2562,6 +2562,46 @@ async function qrReadable(t, text) {
   await t.viewport(375, 812);
 }
 
+test('Familie: Ist der Code vollständig, geht die Tastatur zu – am iPhone liegt „Verbinden“ sonst unter ihrer Leiste', async () => {
+  const f = newFamily();
+  await A.fresh('2026-12-19T15:00:00', state([]));
+  await A.tap('#btn-settings');
+  await A.tap('#btn-join');
+  const active = () => A.js('return document.activeElement.id;');
+  const type = (text) => A.send('Input.insertText', { text });
+  const clear = () => A.js(`document.querySelector('#join-code').select(); document.execCommand('delete');`);
+  // Mit Maus und echter Tastatur bleibt das Feld angewählt: „Enter“ verbindet
+  await A.tap('#join-code');
+  await type(f.code);
+  assert.deepEqual([await A.val('#join-code'), await active()], [f.code, 'join-code']);
+  await clear();
+  // Mit dem Finger: Zeichen für Zeichen; erst das letzte schließt die Tastatur
+  const finger = async (sel) => {
+    const p = await A.locate(sel);
+    await A.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: p.x, y: p.y }] });
+    await A.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await A.tap(sel);
+  };
+  await finger('#join-code');
+  for (const c of f.code.slice(0, -1)) { await type(c); assert.equal(await active(), 'join-code', 'noch nicht vollständig'); }
+  await type(f.code.slice(-1));
+  assert.deepEqual([await A.val('#join-code'), await active() === 'join-code'], [f.code, false], 'vollständig: Tastatur zu');
+  // Vertippt: noch einmal antippen, verbessern – wieder erst beim letzten Zeichen; ebenso ein eingesetzter Link
+  await finger('#join-code');
+  assert.equal(await active(), 'join-code', 'lässt sich wieder anwählen');
+  await A.js(`document.querySelector('#join-code').setSelectionRange(19, 19); document.execCommand('delete');`);
+  assert.equal(await active(), 'join-code');
+  await type(f.code.slice(-1));
+  assert.notEqual(await active(), 'join-code');
+  await finger('#join-code');
+  await clear();
+  await type(BASE + 'mitmachen.html#' + f.code);
+  assert.deepEqual([await A.val('#join-code'), await active() === 'join-code'], [f.code, false], 'eingesetzter Link');
+  await A.tap('#join-form [data-name="Papa"]');
+  await A.tap('#join-save');
+  await until('verbindet nicht', async () => (await A.txt('#toast-text')) === 'Verbunden als Papa');
+});
+
 test('Familie: nicht mitnehmen, trennen, neu verbinden, QR-Codes', async () => {
   const f = newFamily();
   await A.fresh('2026-12-19T15:00:00', state([entry('e1', '2026-12-19T14:05:00', '2026-12-19T14:30:00', 'L')]));

@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.6-64fac88b';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.7-2916f4d7';   // setzt werkzeuge/version.mjs
 
   // Größe → [Prüfzeichen je Block, Anzahl Blöcke, Datenzeichen je Block]
   var SIZES = [null, [10, 1, 16], [16, 1, 28], [26, 1, 44], [18, 2, 32], [24, 2, 43], [16, 4, 27]];

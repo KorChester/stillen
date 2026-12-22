@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.6-64fac88b';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.7-2916f4d7';   // setzt werkzeuge/version.mjs
 
   // Stand 2: zusätzlich Windeln („diapers“). Stand 3: zusätzlich Pre-Milch („bottles“, mit Milliliter).
   // Eine ältere App-Fassung schreibt in einen neueren Stand nicht mehr (Schutz „too-new“),

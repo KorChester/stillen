@@ -15,7 +15,7 @@
   --toast-accent: #f3a58f;
   --toast-edge: transparent;
   --chip-edge: rgba(120, 60, 40, 0.16);
-  --fassung: "1.3.6-64fac88b";
+  --fassung: "1.3.7-2916f4d7";
   /* Luft über der Überschrift. Das iPhone (ab iOS 26) zeichnet unter der Statusleiste einen Weichzeichner, der gut
      30 px weit in die Seite reicht: Mit weniger Abstand (bis 1.3.4 waren es 6 px) verschwimmt die Überschrift oben.
      Eine feste Fläche in Seitenfarbe schaltet ihn zwar ab, bleibt dann aber beim Wechsel auf dunkel hell stehen. */
