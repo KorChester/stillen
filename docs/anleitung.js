@@ -6,7 +6,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.8-ae2d9580';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.9-0af00d40';   // setzt werkzeuge/version.mjs
 
   /* ---------- Welches Gerät, welcher Browser? ---------- */
 

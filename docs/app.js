@@ -3,8 +3,8 @@
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
-  var VERSION = '1.3.8';
-  var BUILD = '1.3.8-ae2d9580';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var VERSION = '1.3.9';
+  var BUILD = '1.3.9-0af00d40';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -2012,6 +2012,7 @@
     ['touchstart', 'touchmove', 'wheel'].forEach(function (type) {
       document.addEventListener(type, function () { lastTouchAt = ticks(); }, { passive: true });
     });
+    G.keepTop();
 
     document.addEventListener('input', onUse);
     document.addEventListener('change', onUse);

@@ -90,6 +90,7 @@ Regeln für Tests:
 - Die Tests laufen in Chrome. Was nur das iPhone macht (Weichzeichner hinter der Uhr, Autokorrektur, Farbe hinter der Uhr bei hell/dunkel, Teilen-Fenster), vor größeren Änderungen zusätzlich im iPhone-Simulator ansehen.
 - Nach jeder Änderung am Aussehen die Bildschirme selbst ansehen, auch gerollt, quer, dunkel und mit großer Schrift. Vor 1.3.6 verdeckte die Kopfzeile zwei Beschriftungen, obwohl alle Prüfungen bestanden waren.
 - Jedes Fenster mit Textfeld im iPhone-Simulator auch mit offener Tastatur ansehen, hochkant und quer: Über ihr liegt eine Leiste, und was darunter liegt, reagiert nicht. Bis 1.3.6 traf das „Verbinden“ nach dem Eintippen des Familien-Codes, bis 1.3.7 quer das „Speichern“ bei Pre-Milch.
+- Die installierte App im iPhone-Simulator auch drehen: quer und zurück, einmal hochkant und einmal schon quer gestartet. iOS verschiebt die Seite dabei um die Höhe der Statusleiste (`keepTop` in `docs/abgleich.js` rückt sie zurück). In Safari und in Chrome passiert das nicht.
 - Große Schrift: Chrome auf Android vergrößert damit die ganze Seite (aus 360 px Breite werden 277 bei 130 % und 240 bei 150 %), „Seitenzoom“ am iPhone genauso. Diese Größen stehen als `GROSS` in `test-e2e.mjs`.
 - `test-e2e.mjs "Namensteil"` spielt einzelne Tests, `--teil=3/16` einen von 16 Teilen (`aktualisieren.sh` startet alle 16 zugleich, rund anderthalb Minuten).
 

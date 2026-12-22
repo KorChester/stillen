@@ -2623,6 +2623,97 @@ test('Familie: Ist der Code vollständig, geht die Tastatur zu – am iPhone lie
   } finally { await closeTab(V); }
 });
 
+test('Handy quer gedreht und zurück: Die Kopfzeile verschwindet nicht unter der Statusleiste', async () => {
+  // Beim Zurückdrehen rückt das iPhone die installierte App 62 Punkte weiter – hier nachgemacht. War die Seite oben, bleibt sie oben.
+  const y = (T) => T.js('return Math.round(window.scrollY);');
+  const turn = async (T, w, h) => { await T.viewport(w, h); await until('dreht sich nicht', async () => (await T.js('return window.innerWidth;')) === w); await sleep(60); };
+  const back = async (T) => { await turn(T, 402, 874); await T.js('window.scrollBy(0, 62);'); await sleep(120); };
+  const roll = async (T, to) => {   // mit dem Finger
+    await T.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 200, y: 300 }] });
+    await T.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await T.js(`window.scrollTo(0, ${to});`);
+    await sleep(120);
+  };
+  // window.__vorher läuft einmal beim Drehen, noch vor der App (deshalb schon beim Laden angemeldet)
+  const first = { source: `window.addEventListener('resize', () => { const f = window.__vorher; window.__vorher = null; if (f) f(); });` };
+  const V = await Tab.open(), hook = await A.send('Page.addScriptToEvaluateOnNewDocument', first);
+  try {
+    await A.viewport(402, 874);
+    await A.fresh('2026-12-19T15:00:00', RICH());
+    await V.send('Page.addScriptToEvaluateOnNewDocument', first);
+    await V.viewport(402, 874);
+    await V.send('Page.navigate', { url: BASE + 'auswertung.html' });
+    await until('Auswertung lädt nicht', async () => V.shown('#main').catch(() => false));
+    for (const T of [V, A]) {
+      await T.send('Page.bringToFront');   // nur ein sichtbares Fenster meldet Drehen und Rollen
+      await turn(T, 874, 402);
+      await back(T);
+      assert.equal(await y(T), 0, 'war ganz oben und bleibt es');
+      // quer gestartet: Dann ist die Seite schon verrutscht, wenn sie vom Drehen erfährt
+      await turn(T, 874, 402);
+      await sleep(1050);
+      await T.js(`window.__vorher = () => { window.scrollTo(0, 62); window.__rutsch = window.scrollY; };`);
+      await turn(T, 402, 874);
+      await sleep(120);
+      assert.deepEqual([await T.js('return window.__rutsch;'), await y(T)], [62, 0]);
+      // und beim nächsten Mal quer steht sie zu tief: Das iPhone meldet dann −62, hier nur vorgetäuscht
+      await sleep(1050);
+      await T.js(`const echt = window.scrollTo, wo = Object.getOwnPropertyDescriptor(window, 'scrollY'); window.__zu = [];
+        Object.defineProperty(window, 'scrollY', { get: () => -62, configurable: true });
+        window.scrollTo = (...a) => { window.__zu.push(a); Object.defineProperty(window, 'scrollY', wo); window.scrollTo = echt; };`);
+      await turn(T, 874, 402);
+      await sleep(120);
+      assert.deepEqual([await T.js('return window.__zu;'), await y(T)], [[[0, 0]], 0]);
+      // weiter unten gelesen: bleibt an der Stelle
+      await turn(T, 874, 402);
+      await roll(T, 150);
+      await back(T);
+      assert.equal(await y(T), 212, 'weiter unten bleibt dieselbe Stelle zu sehen');
+      // gleich nach dem Drehen selbst gerollt: gilt
+      await roll(T, 0);
+      await turn(T, 874, 402);
+      await turn(T, 402, 874);
+      await roll(T, 90);
+      assert.equal(await y(T), 90, 'selbst gerollt');
+      await roll(T, 0);
+      // und nach einer Sekunde ohnehin
+      await turn(T, 874, 402);
+      await turn(T, 402, 874);
+      await sleep(1050);
+      await T.js('window.scrollTo(0, 70);');
+      await sleep(120);
+      assert.equal(await y(T), 70, 'später gerollt');
+      await roll(T, 0);
+    }
+    // mit offenem Fenster: Solange es offen ist, bestimmt das iPhone (Tastatur); danach ist die Kopfzeile wieder da
+    await turn(A, 874, 402);
+    await A.tap('#btn-bottle');
+    await back(A);
+    assert.equal(await y(A), 62);
+    await A.tap('#bottle-cancel');
+    await until('rückt nicht zurück', async () => (await y(A)) === 0);
+    // ebenso die Auswertung, solange die Tastatur für den Code offen ist
+    await V.send('Page.bringToFront');
+    await V.send('Page.navigate', { url: GAST + 'auswertung.html' });
+    await until('fragt nicht nach dem Code', async () => V.shown('#ask').catch(() => false));
+    await V.js(`document.body.style.minHeight = '2000px';`);
+    await turn(V, 874, 402);
+    await V.js(`document.querySelector('#ask-code').focus({ preventScroll: true });`);
+    await back(V);
+    assert.equal(await y(V), 62, 'das Feld bleibt über der Tastatur');
+    await V.js(`document.activeElement.blur();`);
+    await roll(V, 0);
+    await turn(V, 874, 402);
+    await back(V);
+    assert.equal(await y(V), 0);
+    assert.deepEqual([A.problems, V.problems], [[], []]);
+  } finally {
+    await A.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: hook.identifier });
+    await closeTab(V);
+    await A.viewport(375, 812);
+  }
+});
+
 test('Handy quer mit offener Tastatur: „Speichern“ steht dicht unter der Menge, und das Feld springt nicht', async () => {
   // Das iPhone rückt das Feld in die Mitte des freien Streifens; darunter bleiben bis zur Leiste der Tastatur rund 80 Punkte
   try {

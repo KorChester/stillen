@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.8-ae2d9580';   // setzt werkzeuge/version.mjs
+  var BUILD = '1.3.9-0af00d40';   // setzt werkzeuge/version.mjs
   var SERVER = 'https://stillen.physiques-unlimited.de';
   var KEY = 'stillen.familie.v1';
   var RUNNING = '_uhr';      // die laufende Uhr ist ein eigener Datensatz
@@ -28,6 +28,30 @@
     var text = input.value, code = normCode(text.replace(/^.*[#=]/, ''));
     if (code && /[#=]/.test(text)) input.value = showCode(code);
     return code;
+  }
+
+  // Auch für beide Seiten. Dreht man das iPhone quer und wieder zurück, verrutscht die installierte App um die Höhe der
+  // Statusleiste: Die Kopfzeile mit ihren Knöpfen liegt dann darunter, oder es bleibt quer ein leerer Streifen (scrollY < 0).
+  // War die Seite ganz oben, kommt sie deshalb wieder ganz nach oben – bis zur ersten Berührung, höchstens eine Sekunde lang.
+  // Ist ein Fenster offen, rückt sie erst danach zurück (app.js, afterDialogClosed). Bei offener Tastatur gar nicht: Dann
+  // schiebt iOS das Feld selbst in den sichtbaren Streifen.
+  function keepTop() {
+    var width = root.innerWidth, top = root.scrollY <= 0, until = 0;
+    function hold() {
+      if (performance.now() < until && Math.abs(root.scrollY) >= 1 && !document.querySelector('dialog[open], input:focus')) root.scrollTo(0, 0);
+    }
+    root.addEventListener('resize', function () {   // mal ist die Seite hier schon verrutscht, mal erst danach
+      if (root.innerWidth !== width) until = top ? performance.now() + 1000 : 0;
+      width = root.innerWidth;
+      hold();
+    });
+    root.addEventListener('scroll', function () {
+      hold();
+      if (root.innerWidth === width) top = root.scrollY <= 0;
+    }, { passive: true });
+    ['touchstart', 'wheel', 'keydown'].forEach(function (type) {
+      root.addEventListener(type, function () { until = 0; }, { passive: true });
+    });
   }
 
   /* ---------- Merkzettel: was der Server schon kennt ----------
@@ -466,7 +490,7 @@
 
   var api = {
     BUILD: BUILD, SERVER: SERVER, KEY: KEY, RUNNING: RUNNING, CHUNK: CHUNK,
-    normCode: normCode, showCode: showCode, readCode: readCode, cleanName: cleanName,
+    normCode: normCode, showCode: showCode, readCode: readCode, keepTop: keepTop, cleanName: cleanName,
     blank: blank, load: load, store: store, part: part, rejoin: rejoin, note: note, outgoing: outgoing, merge: merge, lost: lost, records: records,
     sync: sync, check: check, read: read
   };
