@@ -1,4 +1,4 @@
-/* Stillen – bebilderte Anleitung: Wie kommt die App auf den Home-Bildschirm?
+/* Baby-Tagebuch – bebilderte Anleitung: Wie kommt die App auf den Home-Bildschirm?
    Jedes Gerät und jeder Browser bekommt die Schritte, die dort wirklich zu sehen sind, je Schritt ein Bild mit der
    Stelle zum Tippen. Die Bilder sind keine Fotos, sondern gezeichnet: Sie passen sich hell/dunkel an und gehen offline.
    Quellen der Schritte: Apple-Benutzerhandbuch (iOS 18, 26, 27), Google-Hilfe zu Chrome, iPhone-Simulator (iOS 27).
@@ -6,7 +6,7 @@
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.9-0af00d40';   // setzt werkzeuge/version.mjs
+  var BUILD = '2.0.0-12aeaf40';   // setzt werkzeuge/version.mjs
 
   /* ---------- Welches Gerät, welcher Browser? ---------- */
 
@@ -164,6 +164,8 @@
     return node;
   }
 
+  var APP = 'Tagebuch';   // so heißt die App unter dem neuen Symbol (index.html, manifest.webmanifest)
+
   function appIcon() {
     var img = document.createElement('img');
     img.src = 'icon-192.png';
@@ -215,31 +217,31 @@
     liste: function () { return phone('mitte', h('p-sheet', blind(), row('plusFeld', 'Zum Home-Bildschirm', true), blind())); },
     liste18: function () { return phone('mitte', h('p-sheet', blind(), row('plusFeld', 'Zum Home-Bildschirm', true, true), blind())); },
     hinzu: function () {
-      return phone('mitte', h('p-sheet', h('p-head', h('p-round', icon('kreuz')), gap(), hit(h('p-blue', 'Hinzufügen'))), h('p-row', appIcon(), h('p-label', 'Stillen')),
+      return phone('mitte', h('p-sheet', h('p-head', h('p-round', icon('kreuz')), gap(), hit(h('p-blue', 'Hinzufügen'))), h('p-row', appIcon(), h('p-label', APP)),
         h('p-row', h('p-label', 'Als Web-App öffnen'), gap(), h('p-switch'))));
     },
     hinzu18: function () {
-      return phone('mitte', h('p-sheet', h('p-head', h('p-link', 'Abbrechen'), gap(), hit(h('p-link strong', 'Hinzufügen'))), h('p-row', appIcon(), h('p-label', 'Stillen'))));
+      return phone('mitte', h('p-sheet', h('p-head', h('p-link', 'Abbrechen'), gap(), hit(h('p-link strong', 'Hinzufügen'))), h('p-row', appIcon(), h('p-label', APP))));
     },
     safariApp: function () { return phone('mitte', h('p-home', h('p-tile'), hit(h('p-tile mine', h('p-safari', icon('kompass')), h('p-cap', 'Safari'))), h('p-tile'), h('p-tile'))); },
     einsetzen: function () { return phone('mitte', h('p-menu', blind(), row('ablage', 'Einsetzen und öffnen', true)), h('p-addr', h('p-host', 'Adresse'))); },
-    symbol: function () { return phone('mitte', h('p-home', h('p-tile'), h('p-tile'), hit(h('p-tile mine', appIcon(), h('p-cap', 'Stillen'))), h('p-tile'))); },
+    symbol: function () { return phone('mitte', h('p-home', h('p-tile'), h('p-tile'), hit(h('p-tile mine', appIcon(), h('p-cap', APP))), h('p-tile'))); },
     symbolName: function () {
-      return phone('mitte', h('p-home', hit(h('p-tile mine', appIcon(), h('p-cap', 'Stillen'))), icon('pfeil', 'p-arrow'), h('p-names', h('p-name', 'Mama'), h('p-name', 'Papa'), h('p-name on', 'Oma'), h('p-name', 'Opa'))));
+      return phone('mitte', h('p-home', hit(h('p-tile mine', appIcon(), h('p-cap', APP))), icon('pfeil', 'p-arrow'), h('p-names', h('p-name', 'Mama'), h('p-name', 'Papa'), h('p-name on', 'Oma'), h('p-name', 'Opa'))));
     },
     android: function (host) {
       return phone('oben', status(), h('p-bar', h('p-key dim', icon('haus')), h('p-addr', h('p-host', host)), h('p-key dim', icon('plus')), hit(h('p-key', icon('punkteHoch')))), lines(2));
     },
     aMenue: function () { return phone('mitte', h('p-menu rechts weit', blind(), row('handyPlus', 'Zum Startbildschirm hinzufügen', true), blind())); },
     aFrage: function () {
-      return phone('mitte', h('p-ask', h('p-row', appIcon(), h('p-label', 'Stillen')), h('p-foot', gap(), h('p-link', 'Abbrechen'), hit(h('p-link strong', 'Installieren')))));
+      return phone('mitte', h('p-ask', h('p-row', appIcon(), h('p-label', APP)), h('p-foot', gap(), h('p-link', 'Abbrechen'), hit(h('p-link strong', 'Installieren')))));
     },
     samsung: function (host) {
       return phone('unten', lines(1), h('p-bar flat', h('p-addr', h('p-host', host))), h('p-tools', h('p-key dim', icon('zurueck')), h('p-key dim', icon('vor')), h('p-key dim', icon('haus')), h('p-key dim', icon('tabs')), hit(h('p-key', icon('seitenmenueS')))));
     },
     sMenue: function () { return phone('mitte', h('p-sheet', blind(), row('plus', 'Seite hinzufügen zu', true), blind())); },
     sFrage: function () {
-      return phone('mitte', h('p-ask', h('p-row', appIcon(), h('p-label', 'Stillen')), h('p-foot', gap(), h('p-link', 'Abbrechen'), hit(h('p-link strong', 'Hinzufügen')))));
+      return phone('mitte', h('p-ask', h('p-row', appIcon(), h('p-label', APP)), h('p-foot', gap(), h('p-link', 'Abbrechen'), hit(h('p-link strong', 'Hinzufügen')))));
     }
   };
 

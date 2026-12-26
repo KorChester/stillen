@@ -19,7 +19,7 @@ const svg = (text) => {
   return `<svg viewBox="0 0 ${n + 8} ${n + 8}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#1b1412"/></svg>`;
 };
 const card = (title, text, url, code) => `<section><h2>${title}</h2><p>${text}</p>${svg(url)}<b>${code}</b></section>`;
-const html = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Stillen – QR-Codes für die Familie</title>
+const html = `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Baby-Tagebuch – QR-Codes für die Familie</title>
 <style>
 :root { color-scheme: light; }
 body { margin: 0; padding: 36px 24px; background: #f6f1ed; color: #221b18; font: 17px/1.45 Inter, system-ui, -apple-system, sans-serif; }
@@ -33,7 +33,7 @@ svg { width: 260px; height: 260px; margin: 14px 0 8px; }
 b { font-size: 18px; letter-spacing: 0.05em; }
 .note { margin-top: 20px; font-size: 15px; }
 @media print { body { padding: 0; background: #fff; } section { break-inside: avoid; } }
-</style></head><body><main><h1>Unser Still-Tagebuch</h1><div class="two">
+</style></head><body><main><h1>Unser Baby-Tagebuch</h1><div class="two">
 ${card('Mitmachen', 'Sehen und selbst eintragen: mit der Handy-Kamera scannen und der Anleitung folgen.', address + 'mitmachen.html#' + join, join)}
 ${card('Nur ansehen', 'Zeigt die Auswertung, ändert nichts: mit der Handy-Kamera scannen, fertig.', address + 'auswertung.html#' + view, view)}
 </div><p class="note">Bitte nur in der Familie weitergeben: Wer den linken Code hat, kann alles sehen und ändern.</p></main></body></html>

@@ -1,13 +1,15 @@
-/* Stillen – Rechen- und Speicherlogik.
+/* Baby-Tagebuch (früher „Stillen“) – Rechen- und Speicherlogik.
    Keine Oberfläche, damit sie auch in Node getestet werden kann (werkzeuge/test-logik.mjs). */
 (function (root) {
   'use strict';
 
-  var BUILD = '1.3.9-0af00d40';   // setzt werkzeuge/version.mjs
+  var BUILD = '2.0.0-12aeaf40';   // setzt werkzeuge/version.mjs
 
   // Stand 2: zusätzlich Windeln („diapers“). Stand 3: zusätzlich Pre-Milch („bottles“, mit Milliliter).
   // Eine ältere App-Fassung schreibt in einen neueren Stand nicht mehr (Schutz „too-new“),
   // damit sie Windeln oder Pre-Milch nicht versehentlich wegwirft.
+  // Seit 2.0 trägt man in der App keine Stillzeiten mehr ein. Die früheren („entries“) und eine damals laufende Uhr
+  // („running“) bleiben trotzdem in jedem Stand: Sie werden weiter gespeichert, abgeglichen und mitgesichert.
   var SCHEMA = 3;
   // Der Name bleibt für immer gleich – unter einem neuen Namen wäre der Speicher leer.
   var KEY = 'stillen.daten.v1';
@@ -15,8 +17,6 @@
   var KEY_RESCUE = KEY + '.defekt';
   var MIN = 60000;
   var HOUR = 60 * MIN;
-  var LONG = 2 * HOUR;          // ab hier fragt die App nach, ob das Stoppen vergessen wurde
-  var MAX_MANUAL = 5 * HOUR;    // länger lässt sich ein Eintrag von Hand nicht speichern
   var NEAR = 3 * HOUR;          // so weit darf eine kleine Korrektur vom bisherigen Zeitpunkt abweichen
   var AHEAD = 6 * HOUR;         // liegt eine Uhrzeit heute nur so weit voraus, ist sie eher ein Versehen als „gestern“
   var ML_MAX = 999;             // größte Menge Pre-Milch in einem Eintrag (drei Ziffern)
@@ -225,34 +225,20 @@
     return -1;
   }
 
-  function getEntry(db, id) {
-    var i = indexOfId(db.entries, id);
-    return i < 0 ? null : db.entries[i];
-  }
-
-  // Die laufende Uhr. Ihre Kennung ist der ursprüngliche Beginn und bleibt gleich, auch wenn der Beginn später
-  // korrigiert wird – nur dann steht sie extra dabei. So wissen alle Handys, dass sie dieselbe Uhr meinen.
+  // Die laufende Uhr (gestartet wird sie nur noch in Fassungen vor 2.0). Ihre Kennung ist der ursprüngliche Beginn
+  // und bleibt gleich, auch wenn der Beginn später korrigiert wird – nur dann steht sie extra dabei.
+  // So wissen alle Handys, dass sie dieselbe Uhr meinen.
   function timer(id, start, side) {
     var r = { start: start, side: cleanSide(side) };
     if (typeof id === 'string' && /^[0-9a-z]{1,12}$/.test(id) && id !== start.toString(36)) r.id = id;
     return r;
   }
   function runId(r) { return r.id || r.start.toString(36); }
-  function moveRunning(db, start) {
-    if (!db.running || db.running.start === start) return false;
-    db.running = timer(runId(db.running), start, db.running.side);
-    return true;
-  }
   // Zwei Uhren mit fast gleichem Beginn meinen dasselbe Stillen (zwei Handys, eines davon gerade ohne Netz).
   // Nur zehn Minuten: Neugeborene trinken oft schon nach einer halben Stunde wieder.
   function sameFeeding(a, b) { return Math.abs(a.start - b.start) <= 10 * MIN; }
 
-  function startRunning(db, now) {
-    if (db.running) return false;
-    db.running = { start: now, side: '' };
-    return true;
-  }
-
+  // Beendet die Uhr: Aus ihr wird eine Stillzeit bis jetzt
   function stopRunning(db, now) {
     if (!db.running) return null;
     // Kennung aus der Uhr: Tippen zwei Handys bei derselben Uhr auf „Fertig“, wird daraus trotzdem nur ein Eintrag.
@@ -263,61 +249,6 @@
     sortEntries(db.entries);
     db.running = null;
     return e;
-  }
-
-  function discardRunning(db) {
-    var r = db.running;
-    if (!r) return null;
-    db.running = null;
-    return r;
-  }
-
-  function restoreRunning(db, r) {
-    if (db.running || !r) return false;
-    var s = toTime(r.start);
-    if (s === null) return false;
-    db.running = timer(r.id, s, r.side);
-    return true;
-  }
-
-  function toggleSide(side, which) {
-    var l = side.indexOf('L') >= 0, r = side.indexOf('R') >= 0;
-    if (which === 'L') l = !l;
-    if (which === 'R') r = !r;
-    return (l ? 'L' : '') + (r ? 'R' : '');
-  }
-
-  function toggleRunningSide(db, which) {
-    if (!db.running) return false;
-    db.running.side = toggleSide(db.running.side, which);
-    return true;
-  }
-
-  function addEntry(db, x) {
-    var e = cleanEntry(x);
-    if (!e) return null;
-    if (indexOfId(db.entries, e.id) >= 0) e.id = makeId();
-    db.entries.push(e);
-    sortEntries(db.entries);
-    return e;
-  }
-
-  function updateEntry(db, id, x) {
-    var i = indexOfId(db.entries, id);
-    if (i < 0) return null;
-    var e = cleanEntry({ id: id, start: x.start, end: x.end, side: x.side });
-    if (!e) return null;
-    var old = db.entries[i];
-    if (old.start === e.start && old.end === e.end && old.side === e.side) return null;
-    db.entries[i] = e;
-    sortEntries(db.entries);
-    return e;
-  }
-
-  function deleteEntry(db, id) {
-    var i = indexOfId(db.entries, id);
-    if (i < 0) return null;
-    return db.entries.splice(i, 1)[0];
   }
 
   /* Windeln */
@@ -503,12 +434,6 @@
     return mm ? h + ' Std ' + mm + ' Min' : h + ' Std';
   }
 
-  function durShort(m) {
-    if (!(m >= 1)) return '<1 Min';
-    if (m < 60) return m + ' Min';
-    return Math.floor(m / 60) + ':' + pad(m % 60) + ' Std';
-  }
-
   // Abstand als Stunden:Minuten; ab 100 Stunden in Tagen, damit es in die Spalte passt
   function gapText(m) {
     if (m === null || m === undefined) return '–';
@@ -527,13 +452,6 @@
     return dayLabel(ts, now) + ', ' + clock(ts);
   }
 
-  function timerText(ms) {
-    if (!(ms > 0)) ms = 0;
-    var s = Math.floor(ms / 1000);
-    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-    return h ? h + ':' + pad(m) + ':' + pad(sec) : pad(m) + ':' + pad(sec);
-  }
-
   function longDate(ts) {
     var d = new Date(ts);
     return d.getDate() + '. ' + MON[d.getMonth()] + ' ' + d.getFullYear();
@@ -549,10 +467,10 @@
     return label;
   }
 
-  function sideText(side, long) {
-    if (side === 'L') return long ? 'Links' : 'L';
-    if (side === 'R') return long ? 'Rechts' : 'R';
-    if (side === 'LR') return long ? 'Beide Seiten' : 'L+R';
+  function sideText(side) {
+    if (side === 'L') return 'Links';
+    if (side === 'R') return 'Rechts';
+    if (side === 'LR') return 'Beide Seiten';
     return '';
   }
 
@@ -569,9 +487,9 @@
 
   function mlText(ml) { return ml + ' ml'; }
 
-  // „Pre-Milch · 2 Mal · 150 ml“
+  // „2 Mal · 150 ml“
   function bottleSummary(count, total) {
-    return 'Pre-Milch · ' + count + ' Mal · ' + mlText(total);
+    return count + ' Mal · ' + mlText(total);
   }
 
   function backupText(ts, now) {
@@ -644,7 +562,7 @@
     return list.length ? nearest(list, ref) : null;
   }
 
-  // Neuer Zeitpunkt (Nachtragen, neue Windel, Beginn der laufenden Uhr), Datum nicht von Hand gewählt:
+  // Neuer Eintrag, Datum nicht von Hand gewählt:
   // heute, wenn die Uhrzeit heute schon war. Sonst gestern (nachts um 00:20 ist „23:50“ gestern) –
   // außer sie läge heute nur wenige Stunden voraus: Das ist eher ein Versehen als „gestern“ (null).
   function resolveRecent(c, now) {
@@ -665,94 +583,20 @@
 
   // Vorhandener Zeitpunkt, dessen Uhrzeit geändert wurde (Datum nicht von Hand gewählt):
   //  1. Kleine Korrektur: das Vorkommen nahe am bisherigen Zeitpunkt – auch über Mitternacht hinweg
-  //     (Eintrag 23:55–00:15, Beginn auf 00:02: gemeint ist der nächste Tag).
-  //  2. Das Ende steht fest und der neue Beginn liegt kurz davor
-  //     (Uhr über Nacht vergessen, morgens den Beginn auf 08:40 gestellt: gemeint ist heute).
-  //  3. Sonst der Tag, der im Formular steht.
+  //     (Eintrag 23:55, geändert auf 00:02: gemeint ist der nächste Tag).
+  //  2. Sonst der Tag, der im Formular steht.
   // null, wenn der gemeinte Zeitpunkt in der Zukunft läge (dann lieber nachfragen, als einen Tag zurückzuspringen).
-  function resolveChanged(c, original, end, now) {
+  function resolveChanged(c, original, now) {
     var near = nearTo(c, original);
     if (near !== null) return near <= now ? near : null;
-    if (end !== null && end !== undefined) {
-      var eb = dayOf(end);
-      var before = upTo(occurrences(eb, c, -1).concat(occurrences(eb, c, 0)), Math.min(end, now))
-        .filter(function (t) { return end - t <= MAX_MANUAL; });
-      if (before.length) return before[before.length - 1];
-    }
     var same = upTo(occurrences(dayOf(original), c, 0), now);
     return same.length ? nearest(same, original) : null;
   }
 
-  // Formular (Datum, Beginn, Ende) in Zeitpunkte umrechnen.
+  // Formular (Datum, Uhrzeit) in einen Zeitpunkt umrechnen. „original“ ist der bisherige Zeitpunkt oder null.
   //  - form.dateFixed: Das Datum wurde von Hand gewählt (sonst findet die App den Tag nach den Regeln oben).
-  //  - Ein Feld, dessen Text unverändert ist, behält genau seinen bisherigen Zeitpunkt (samt Sekunden).
-  //  - Das Ende ist sonst der erste Zeitpunkt ab dem Beginn, an dem die Uhr die Ende-Zeit zeigt (also auch über Mitternacht).
-  //  - form.end === null: nur der Beginn (laufende Uhr).
-  // Ergebnis: { start, end, nextDay, date } – „date“ ist der Tag des Beginns für das Datumsfeld.
-  // Sonst { error }, dazu „needsEnd“, wenn nur das Ende nicht zum Beginn passt.
-  function buildTimes(form, original, now) {
-    var day = parseDate(form.date);
-    if (!day) return { error: 'Bitte ein Datum wählen.' };
-    var sc = parseClock(form.start);
-    if (!sc) return { error: 'Bitte die Uhrzeit für den Beginn wählen.' };
-    var wantsEnd = !(form.end === null || form.end === undefined);
-    var ec = wantsEnd ? parseClock(form.end) : null;
-    var fixed = !!form.dateFixed;
-    var hasOrig = !!original && original.start != null;
-    var hasEnd = hasOrig && original.end != null;
-    var endSame = hasEnd && !!ec && ec.text === clock(original.end);
-    var startSame = hasOrig && sc.text === clock(original.start) && (!fixed || form.date === dateValue(original.start));
-    var start;
-    if (startSame) {
-      start = original.start;
-    } else {
-      if (fixed) {
-        start = resolveFixed(day, sc, hasOrig ? original.start : now, now);
-      } else if (!hasOrig || !wantsEnd) {
-        start = resolveRecent(sc, now);
-      } else {
-        // Woran hängt der Eintrag, wenn der Beginn weit wandert? Am Ende – sofern es bleibt oder nur wenig korrigiert wird.
-        var anchor = null;
-        if (endSame) anchor = original.end;
-        else if (hasEnd && ec) anchor = nearTo(ec, original.end);
-        if (anchor !== null && anchor > now) anchor = null;
-        start = resolveChanged(sc, original.start, anchor, now);
-      }
-      if (start === null) return { error: 'Der Beginn liegt in der Zukunft. Stimmt das Datum?' };
-      if (hasOrig && Math.floor(original.start / MIN) * MIN === start) start = original.start;
-    }
-    if (toTime(start) === null) return { error: 'Bitte ein Datum wählen.' };
-    var out = { start: start, end: null, nextDay: false, date: dateValue(start) };
-    if (!wantsEnd) return out;
-
-    if (!ec) return { error: 'Bitte die Uhrzeit für das Ende wählen.' };
-    var end;
-    if (endSame && (startSame || (original.end >= start && original.end - start <= MAX_MANUAL))) {
-      // Text unverändert und passt weiter zum Beginn: bleibt genau, wie es war
-      end = original.end;
-    } else {
-      var startMin = Math.floor(start / MIN) * MIN;
-      var sd = dayOf(start);
-      var list = occurrences(sd, ec, 0).concat(occurrences(sd, ec, 1)).filter(function (t) { return t >= startMin; });
-      end = list[0];
-      if (hasEnd && Math.floor(original.end / MIN) * MIN === end) end = original.end;
-      if (end < start) end = start;
-    }
-    // Ginge nur über Mitternacht auf und wäre dann viel zu lang: Da liegt das Ende vor dem Beginn. (Lief die Uhr wirklich
-    // über Nacht, stimmt die lange Dauer, und genau die steht dann da.)
-    var overnight = hasEnd && dateValue(original.end) !== dateValue(original.start);
-    if (!overnight && end - start > MAX_MANUAL && dateValue(end) !== dateValue(start)) return { error: 'Das Ende liegt vor dem Beginn.', needsEnd: true };
-    if (Math.floor(end / MIN) * MIN > now) return { error: 'Das Ende liegt in der Zukunft.' };
-    if (end - start > MAX_MANUAL) {
-      return { error: 'Das wären ' + durText(minutesBetween(start, end)) + '. Bitte die Zeiten prüfen.', needsEnd: true };
-    }
-    out.end = end;
-    out.nextDay = dateValue(end) !== dateValue(start);
-    return out;
-  }
-
-  // Formular (Datum, Uhrzeit) für eine Windel. „original“ ist der bisherige Zeitpunkt oder null.
-  // Regeln wie bei buildTimes. Ergebnis: { time, date }.
+  //  - Ist der Text unverändert, bleibt genau der bisherige Zeitpunkt (samt Sekunden).
+  // Ergebnis: { time, date } – „date“ ist der Tag für das Datumsfeld. Sonst { error }.
   function buildMoment(form, original, now) {
     var day = parseDate(form.date);
     if (!day) return { error: 'Bitte ein Datum wählen.' };
@@ -766,7 +610,7 @@
     var t;
     if (fixed) t = resolveFixed(day, c, has ? original : now, now);
     else if (!has) t = resolveRecent(c, now);
-    else t = resolveChanged(c, original, null, now);
+    else t = resolveChanged(c, original, now);
     if (t === null) return { error: 'Die Uhrzeit liegt in der Zukunft. Stimmt das Datum?' };
     if (has && Math.floor(original / MIN) * MIN === t) t = original;
     return { time: t, date: dateValue(t) };
@@ -779,52 +623,60 @@
     return label + ', ' + clock(ts);
   }
 
-  // Was oben in der großen Anzeige steht
+  // Was oben in der großen Anzeige steht: die letzte Pre-Milch und, wenn gewünscht, wann die nächste dran ist
   function heroInfo(db, now) {
-    var last = db.entries.length ? db.entries[0] : null;
+    var last = db.bottles.length ? db.bottles[0] : null;
     if (!last) return null;
-    var info = { last: last, since: Math.max(0, minutesBetween(last.start, now)), next: null, overdue: false };
+    var info = { last: last, since: Math.max(0, minutesBetween(last.time, now)), next: null, overdue: false };
     if (db.settings.target) {
-      var next = last.start + db.settings.target * MIN;
+      var next = last.time + db.settings.target * MIN;
       if (now < next) info.next = next;
       else if (now - next < 12 * HOUR) { info.next = next; info.overdue = true; }
     }
     return info;
   }
 
-  // Verlauf nach Tagen. rows = Stillzeiten mit „gap“ (Abstand zum Beginn des vorherigen Stillens, Minuten),
-  // diapers = Windeln des Tages, wet/stool = wie oft nass bzw. Stuhl,
-  // bottles = Pre-Milch des Tages, ml = Summe der Milliliter. („bottles“ steht hinten, weil es später dazukam.)
-  function groupDays(entries, diapers, now, maxDays, bottles) {
+  // Verlauf nach Tagen. rows = Pre-Milch mit „gap“ (Abstand zur vorigen, Minuten), ml = Summe der Milliliter,
+  // diapers = Windeln des Tages, wet/stool = wie oft nass bzw. Stuhl.
+  function groupDays(bottles, diapers, now, maxDays) {
     var map = Object.create(null), order = [];
     function group(ts) {
       var key = dateValue(ts);
       var g = map[key];
       if (!g) {
-        g = map[key] = { key: key, sort: dayStart(ts), label: dayLabel(ts, now), rows: [], diapers: [], wet: 0, stool: 0, bottles: [], ml: 0 };
+        g = map[key] = { key: key, sort: dayStart(ts), label: dayLabel(ts, now), rows: [], ml: 0, diapers: [], wet: 0, stool: 0 };
         order.push(g);
       }
       return g;
     }
-    var i;
-    for (i = 0; i < entries.length; i++) {
-      var e = entries[i], older = entries[i + 1];
-      group(e.start).rows.push({ entry: e, gap: older ? Math.max(0, minutesBetween(older.start, e.start)) : null });
+    var i, g;
+    for (i = 0; i < bottles.length; i++) {
+      var b = bottles[i], older = bottles[i + 1];
+      g = group(b.time);
+      g.rows.push({ bottle: b, gap: older ? Math.max(0, minutesBetween(older.time, b.time)) : null });
+      g.ml += b.ml;
     }
     for (i = 0; i < diapers.length; i++) {
-      var d = diapers[i], g = group(d.time);
+      var d = diapers[i];
+      g = group(d.time);
       g.diapers.push(d);
       if (d.kind.indexOf('N') >= 0) g.wet++;
       if (d.kind.indexOf('S') >= 0) g.stool++;
     }
-    bottles = bottles || [];
-    for (i = 0; i < bottles.length; i++) {
-      var b = bottles[i], gb = group(b.time);
-      gb.bottles.push(b);
-      gb.ml += b.ml;
-    }
     order.sort(function (a, b) { return b.sort - a.sort; });
     return { groups: order.slice(0, maxDays), more: order.length > maxDays };
+  }
+
+  // Die früheren Stillzeiten zum Nachsehen (Einstellungen), nach Tagen: { label, items: ['08:10–08:30 Links', …] }
+  function feedDays(entries, now) {
+    var days = [], key = '';
+    entries.forEach(function (e) {
+      var k = dateValue(e.start), side = sideText(e.side);
+      if (k !== key) days.push({ label: dayLabel(e.start, now), items: [] });
+      key = k;
+      days[days.length - 1].items.push(clock(e.start) + '–' + clock(e.end) + (side ? ' ' + side : ''));
+    });
+    return days;
   }
 
   /* ---------- Auswertung ---------- */
@@ -833,49 +685,37 @@
   function minuteOfDay(ts) { var d = new Date(ts); return d.getHours() * 60 + d.getMinutes(); }
 
   // Ein Datensatz je Kalendertag, heute zuerst, höchstens „count“ Tage und nie weiter zurück als der erste Eintrag.
-  //  feeds, minutes   wie oft und wie lange gestillt (zählt zum Tag des Beginns), gap = mittlerer Abstand in Minuten
-  //  bottles, ml      Pre-Milch
+  //  bottles, ml      Pre-Milch: wie oft und wie viel, gap = mittlerer Abstand in Minuten
   //  diapers, wet, stool
-  //  bars             Stillzeiten als Abschnitte des Tages { from, to } in Minuten (über Mitternacht geteilt)
-  //  events           alles der Reihe nach, das Neueste zuerst: { id, art, at, end, x }
+  //  events           alles der Reihe nach, das Neueste zuerst: { id, art, at, x }
   //  full             ganzer Tag: nicht heute, und auch am Tag davor und danach steht etwas. Sonst hat an dem Tag jemand mit dem
-  //                   Tagebuch erst angefangen, aufgehört oder nur einen Eintrag mit falschem Datum gemacht.
+  //                   Tagebuch erst angefangen, aufgehört oder nur einen Eintrag mit falschem Datum gemacht. Tage, an denen noch
+  //                   gestillt wurde, zählen nicht als ganze: Da sagt die Menge der Pre-Milch allein nichts.
   function dayStats(db, now, count) {
-    var n = db.entries.length, w = db.diapers.length, p = db.bottles.length;
-    var first = Math.min(n ? db.entries[n - 1].start : now, w ? db.diapers[w - 1].time : now, p ? db.bottles[p - 1].time : now, now);
+    var w = db.diapers.length, p = db.bottles.length;
+    var first = Math.min(w ? db.diapers[w - 1].time : now, p ? db.bottles[p - 1].time : now, now);
     var span = daysBetween(first, now) + 1;
     var days = [], map = Object.create(null), t = dayOf(now), i;
     for (i = 0; i < Math.min(count, span); i++) {
       var ts = new Date(t.y, t.mo, t.d - i).getTime();
       var day = {
-        key: dateValue(ts), start: ts, label: dayLabel(ts, now), feeds: 0, minutes: 0, gap: null, bottles: 0, ml: 0,
-        diapers: 0, wet: 0, stool: 0, bars: [], events: [], full: false
+        key: dateValue(ts), start: ts, label: dayLabel(ts, now), bottles: 0, ml: 0, gap: null,
+        diapers: 0, wet: 0, stool: 0, events: [], full: false
       };
       days.push(day);
       map[day.key] = day;
     }
-    var gaps = Object.create(null), used = Object.create(null);   // used = Tage, an denen etwas eingetragen ist
+    var gaps = Object.create(null), used = Object.create(null), fed = Object.create(null);   // Tage mit Einträgen, Tage mit Stillzeiten
     function dayFor(ts) { var key = dateValue(ts); used[key] = true; return map[key]; }
-    db.entries.forEach(function (e, k) {
-      var d = dayFor(e.start), from = minuteOfDay(e.start), to = minuteOfDay(e.end);
-      var over = dateValue(e.end) !== dateValue(e.start);
-      if (d) {
-        d.feeds++;
-        d.minutes += minutesBetween(e.start, e.end);
-        d.events.push({ id: e.id, art: 'S', at: e.start, end: e.end, x: e });
-        d.bars.push({ from: from, to: over ? 1440 : Math.max(from, to) });
-        var older = db.entries[k + 1];
-        var gap = older ? minutesBetween(older.start, e.start) : null;
-        if (gap !== null && gap <= 24 * 60) (gaps[d.key] = gaps[d.key] || []).push(gap);
-      }
-      if (over && map[dateValue(e.end)] && to > 0) map[dateValue(e.end)].bars.push({ from: 0, to: to });
-    });
-    db.bottles.forEach(function (b) {
-      var d = dayFor(b.time);
+    db.entries.forEach(function (e) { fed[dateValue(e.start)] = true; });
+    db.bottles.forEach(function (b, k) {
+      var d = dayFor(b.time), older = db.bottles[k + 1];
       if (!d) return;
       d.bottles++;
       d.ml += b.ml;
-      d.events.push({ id: b.id, art: 'P', at: b.time, end: null, x: b });
+      d.events.push({ id: b.id, art: 'P', at: b.time, x: b });
+      var gap = older ? minutesBetween(older.time, b.time) : null;
+      if (gap !== null && gap <= 24 * 60) (gaps[d.key] = gaps[d.key] || []).push(gap);
     });
     db.diapers.forEach(function (x) {
       var d = dayFor(x.time);
@@ -883,11 +723,11 @@
       d.diapers++;
       if (x.kind.indexOf('N') >= 0) d.wet++;
       if (x.kind.indexOf('S') >= 0) d.stool++;
-      d.events.push({ id: x.id, art: 'W', at: x.time, end: null, x: x });
+      d.events.push({ id: x.id, art: 'W', at: x.time, x: x });
     });
     days.forEach(function (d, i) {
       var before = dateValue(new Date(t.y, t.mo, t.d - i - 1).getTime());
-      d.full = i > 0 && !!used[d.key] && !!used[before] && (i === 1 || !!used[days[i - 1].key]);
+      d.full = i > 0 && !!used[d.key] && !fed[d.key] && !!used[before] && (i === 1 || !!used[days[i - 1].key]);
       var g = gaps[d.key];
       if (g) d.gap = Math.round(g.reduce(function (a, b) { return a + b; }, 0) / g.length);
       d.events.sort(function (a, b) { return b.at - a.at || (a.id < b.id ? -1 : 1); });
@@ -900,26 +740,24 @@
     var full = days.filter(function (d) { return d.full; });
     if (!full.length) return null;
     function mean(key) { return Math.round(full.reduce(function (a, d) { return a + d[key]; }, 0) / full.length); }
-    return { days: full.length, feeds: mean('feeds'), ml: mean('ml'), wet: mean('wet'), stool: mean('stool') };
+    return { days: full.length, bottles: mean('bottles'), ml: mean('ml'), wet: mean('wet'), stool: mean('stool') };
   }
 
   var api = {
     BUILD: BUILD, SCHEMA: SCHEMA, KEY: KEY, KEY_PREV: KEY_PREV, KEY_RESCUE: KEY_RESCUE,
-    MIN: MIN, HOUR: HOUR, LONG: LONG, MAX_MANUAL: MAX_MANUAL, TARGETS: TARGETS, ML_MAX: ML_MAX,
+    MIN: MIN, HOUR: HOUR, TARGETS: TARGETS, ML_MAX: ML_MAX,
     emptyDb: emptyDb, normalizeDb: normalizeDb, cleanEntry: cleanEntry, cleanDiaper: cleanDiaper, cleanBottle: cleanBottle,
     sortEntries: sortEntries, sortDiapers: sortDiapers, sortBottles: sortBottles,
     load: load, save: save, makeId: makeId,
-    startRunning: startRunning, stopRunning: stopRunning, discardRunning: discardRunning,
-    restoreRunning: restoreRunning, moveRunning: moveRunning, runId: runId, sameFeeding: sameFeeding, toggleSide: toggleSide, toggleRunningSide: toggleRunningSide,
-    addEntry: addEntry, updateEntry: updateEntry, deleteEntry: deleteEntry, getEntry: getEntry,
+    stopRunning: stopRunning, runId: runId, sameFeeding: sameFeeding,
     addDiaper: addDiaper, updateDiaper: updateDiaper, deleteDiaper: deleteDiaper, getDiaper: getDiaper,
     addBottle: addBottle, updateBottle: updateBottle, deleteBottle: deleteBottle, getBottle: getBottle, parseMl: parseMl,
     mergeEntries: mergeEntries, mergeDiapers: mergeDiapers, mergeBottles: mergeBottles, makeBackup: makeBackup, parseBackup: parseBackup,
     pad: pad, clock: clock, dateValue: dateValue, daysBetween: daysBetween, minutesBetween: minutesBetween,
-    durText: durText, durShort: durShort, gapText: gapText, sinceText: sinceText, lastText: lastText,
-    timerText: timerText, longDate: longDate, dayLabel: dayLabel, sideText: sideText, kindText: kindText,
+    durText: durText, gapText: gapText, sinceText: sinceText, lastText: lastText,
+    longDate: longDate, dayLabel: dayLabel, sideText: sideText, kindText: kindText,
     diaperSummary: diaperSummary, mlText: mlText, bottleSummary: bottleSummary, backupText: backupText,
-    buildTimes: buildTimes, buildMoment: buildMoment, whenText: whenText, heroInfo: heroInfo, groupDays: groupDays,
+    buildMoment: buildMoment, whenText: whenText, heroInfo: heroInfo, groupDays: groupDays, feedDays: feedDays,
     minuteOfDay: minuteOfDay, dayStats: dayStats, dayMean: dayMean
   };
 

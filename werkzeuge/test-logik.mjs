@@ -11,6 +11,15 @@ const L = globalThis.StillenLogic;
 vm.runInThisContext(fs.readFileSync(new URL('../docs/anleitung.js', import.meta.url), 'utf8'), { filename: 'anleitung.js' });
 const A = globalThis.StillenAnleitung;
 
+// Bis 1.3.9 gab es die Stilluhr. Handys mit dieser Fassung tragen damit weiter ein, und was damals gespeichert wurde, darf
+// nie verloren gehen: Dafür kommt hier der echte Code von damals aus dem Verlauf dran.
+const code139 = execFileSync('git', ['-C', fileURLToPath(new URL('..', import.meta.url)), 'show', 'b327f9d:docs/logic.js'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+vm.runInThisContext(code139, { filename: 'logic-1.3.9.js' });
+const Alt = globalThis.StillenLogic;
+globalThis.StillenLogic = L;
+assert.match(Alt.BUILD, /^1\.3\.9-/);
+assert.notEqual(Alt, L);
+
 let passed = 0, failed = 0;
 function test(name, fn) {
   try { fn(); passed++; } catch (e) { failed++; console.log('FEHLER:', name, '\n   ', e.message); }
@@ -47,9 +56,6 @@ test('Dauer-Texte', () => {
   assert.equal(L.durText(25), '25 Min');
   assert.equal(L.durText(60), '1 Std');
   assert.equal(L.durText(65), '1 Std 5 Min');
-  assert.equal(L.durShort(0), '<1 Min');
-  assert.equal(L.durShort(59), '59 Min');
-  assert.equal(L.durShort(65), '1:05 Std');
   assert.equal(L.gapText(160), '2:40');
   assert.equal(L.gapText(0), '0:00');
   assert.equal(L.gapText(null), '–');
@@ -59,10 +65,6 @@ test('Dauer-Texte', () => {
   assert.equal(L.gapText(-5), '0:00');
   assert.equal(L.sinceText(0), 'gerade eben');
   assert.equal(L.sinceText(135), '2 Std 15 Min');
-  assert.equal(L.timerText(754000), '12:34');
-  assert.equal(L.timerText(3723000), '1:02:03');
-  assert.equal(L.timerText(-5), '00:00');
-  assert.equal(L.timerText(NaN), '00:00');
 });
 test('Tagesnamen', () => {
   const now = t('2026-12-19T00:30');
@@ -75,9 +77,7 @@ test('Tagesnamen', () => {
   assert.equal(L.longDate(t('2026-12-02T10:00')), '2. Dez. 2026');
 });
 test('Seiten und Sicherungs-Text', () => {
-  assert.equal(L.sideText('L', true), 'Links');
-  assert.equal(L.sideText('LR', false), 'L+R');
-  assert.equal(L.sideText('', true), '');
+  assert.deepEqual(['L', 'R', 'LR', '', '?'].map(L.sideText), ['Links', 'Rechts', 'Beide Seiten', '', '']);
   assert.equal(L.backupText(0, Date.now()), 'noch nie');
   const now = t('2026-12-19T09:00');
   assert.equal(L.backupText(t('2026-12-19T01:00'), now), 'heute');
@@ -86,150 +86,44 @@ test('Seiten und Sicherungs-Text', () => {
 });
 
 /* ---------- Formular ---------- */
-test('Formular: normaler Eintrag', () => {
-  const r = L.buildTimes({ date: '2026-12-19', start: '14:05', end: '14:30' }, null, t('2026-12-19T15:00'));
-  assert.equal(r.error, undefined);
-  assert.equal(r.start, t('2026-12-19T14:05'));
-  assert.equal(r.end, t('2026-12-19T14:30'));
-  assert.equal(r.nextDay, false);
-});
-test('Formular: über Mitternacht', () => {
-  const r = L.buildTimes({ date: '2026-12-18', start: '23:40', end: '00:10' }, null, t('2026-12-19T00:30'));
-  assert.equal(r.end, t('2026-12-19T00:10'));
-  assert.equal(r.nextDay, true);
-});
-test('Formular: Zukunft wird abgelehnt', () => {
-  // Datum von Hand gewählt: gilt wörtlich
-  let r = L.buildTimes({ date: '2026-12-19', start: '23:40', end: '00:10', dateFixed: true }, null, t('2026-12-19T00:30'));
-  assert.match(r.error, /Der Beginn liegt in der Zukunft/);
-  r = L.buildTimes({ date: '2026-12-19', start: '14:21', end: null, dateFixed: true }, null, t('2026-12-19T14:20:30'));
-  assert.match(r.error, /Zukunft/);
-  r = L.buildTimes({ date: '2026-12-21', start: '10:00', end: '10:20', dateFixed: true }, null, t('2026-12-19T14:20:30'));
-  assert.match(r.error, /Zukunft/);
-  // das Ende darf nie in der Zukunft liegen
-  r = L.buildTimes({ date: '2026-12-19', start: '14:05', end: '14:30' }, null, t('2026-12-19T14:20'));
-  assert.equal(r.error, 'Das Ende liegt in der Zukunft.');
-  r = L.buildTimes({ date: '2026-12-18', start: '23:45', end: '00:10' }, null, t('2026-12-18T23:50'));
-  assert.equal(r.error, 'Das Ende liegt in der Zukunft.', 'über Mitternacht, nur ein paar Minuten zu früh');
-  // vertauscht: das Ende steht vor dem Beginn, heute wie an früheren Tagen
-  r = L.buildTimes({ date: '2026-12-19', start: '13:30', end: '13:10' }, null, t('2026-12-19T14:00'));
-  assert.equal(r.error, 'Das Ende liegt vor dem Beginn.');
-  r = L.buildTimes({ date: '2026-12-17', start: '13:30', end: '13:10', dateFixed: true }, null, t('2026-12-19T14:00'));
-  assert.equal(r.error, 'Das Ende liegt vor dem Beginn.');
-  r = L.buildTimes({ date: '2026-12-17', start: '02:00', end: '20:00', dateFixed: true }, null, t('2026-12-19T14:00'));
-  assert.equal(r.error, 'Das wären 18 Std. Bitte die Zeiten prüfen.');
-  // die laufende Minute geht
-  r = L.buildTimes({ date: '2026-12-19', start: '14:20', end: null }, null, t('2026-12-19T14:20:30'));
-  assert.equal(r.error, undefined);
-  assert.equal(r.start, t('2026-12-19T14:20'));
-});
-test('Formular: zu lang', () => {
-  let r = L.buildTimes({ date: '2026-12-19', start: '08:00', end: '14:00' }, null, t('2026-12-19T20:00'));
-  assert.match(r.error, /Das wären 6 Std/);
-  r = L.buildTimes({ date: '2026-12-19', start: '14:30', end: '14:00', dateFixed: true }, null, t('2026-12-20T20:00'));
-  assert.equal(r.error, 'Das Ende liegt vor dem Beginn.');
-  r = L.buildTimes({ date: '2026-12-19', start: '08:00', end: '13:00' }, null, t('2026-12-19T20:00'));
-  assert.equal(r.error, undefined);
-});
 test('Formular ohne gewähltes Datum: die App findet den passenden Tag', () => {
-  // nachts um 00:15 nachtragen; im Datumsfeld steht noch gestern (Vorgabe 23:55–00:15)
-  let now = t('2026-12-19T00:15:20');
-  let r = L.buildTimes({ date: '2026-12-18', start: '23:55', end: '00:15' }, null, now);
-  assert.deepEqual([r.start, r.end, r.nextDay, r.date], [t('2026-12-18T23:55'), t('2026-12-19T00:15'), true, '2026-12-18']);
-  r = L.buildTimes({ date: '2026-12-18', start: '00:02', end: '00:12' }, null, now);
-  assert.deepEqual([r.start, r.end, r.nextDay, r.date], [t('2026-12-19T00:02'), t('2026-12-19T00:12'), false, '2026-12-19'], 'heute, nicht 24 Stunden früher');
-  // Uhrzeit weit später als jetzt: Das war gestern Abend
-  now = t('2026-12-19T09:00');
-  r = L.buildTimes({ date: '2026-12-19', start: '22:00', end: '22:20' }, null, now);
-  assert.deepEqual([r.start, r.end, r.date], [t('2026-12-18T22:00'), t('2026-12-18T22:20'), '2026-12-18']);
-  // nur wenig später als jetzt: eher ein Versehen – nachfragen statt „gestern“ annehmen
-  r = L.buildTimes({ date: '2026-12-19', start: '10:00', end: '10:20' }, null, now);
-  assert.match(r.error, /Der Beginn liegt in der Zukunft/);
-  r = L.buildTimes({ date: '2026-12-19', start: '15:00', end: '15:20' }, null, now);
-  assert.match(r.error, /Der Beginn liegt in der Zukunft/, 'genau 6 Stunden voraus');
-  r = L.buildTimes({ date: '2026-12-19', start: '15:01', end: '15:20' }, null, now);
-  assert.equal(r.start, t('2026-12-18T15:01'));
+  const N = (now, date, time) => { const r = L.buildMoment({ date, time }, null, t(now)); return r.error || [r.time, r.date]; };
+  // nachts um 00:15 nachtragen; im Datumsfeld steht noch gestern
+  assert.deepEqual(N('2026-12-19T00:15:20', '2026-12-18', '23:55'), [t('2026-12-18T23:55'), '2026-12-18']);
+  assert.deepEqual(N('2026-12-19T00:15:20', '2026-12-18', '00:02'), [t('2026-12-19T00:02'), '2026-12-19'], 'heute, nicht 24 Stunden früher');
+  // Uhrzeit weit später als jetzt: Das war gestern Abend. Nur wenig später: eher ein Versehen – nachfragen statt „gestern“ annehmen
+  assert.deepEqual(N('2026-12-19T09:00', '2026-12-19', '22:00'), [t('2026-12-18T22:00'), '2026-12-18']);
+  assert.match(N('2026-12-19T09:00', '2026-12-19', '10:00'), /Zukunft/);
+  assert.match(N('2026-12-19T09:00', '2026-12-19', '15:00'), /Zukunft/, 'genau 6 Stunden voraus');
+  assert.deepEqual(N('2026-12-19T09:00', '2026-12-19', '15:01'), [t('2026-12-18T15:01'), '2026-12-18']);
   // spät abends etwas von heute früh nachtragen: heute
-  r = L.buildTimes({ date: '2026-12-19', start: '00:30', end: '00:50' }, null, t('2026-12-19T23:30'));
-  assert.deepEqual([r.start, r.end], [t('2026-12-19T00:30'), t('2026-12-19T00:50')]);
+  assert.deepEqual(N('2026-12-19T23:30', '2026-12-19', '00:30'), [t('2026-12-19T00:30'), '2026-12-19']);
   // Datum von Hand gewählt: bleibt
-  r = L.buildTimes({ date: '2026-12-17', start: '10:00', end: '10:20', dateFixed: true }, null, now);
-  assert.deepEqual([r.start, r.date], [t('2026-12-17T10:00'), '2026-12-17']);
-
-  // vorhandener Eintrag 23:55–00:15, Beginn auf 00:02 korrigiert
-  const o = { start: t('2026-12-18T23:55:30'), end: t('2026-12-19T00:15:10') };
-  now = t('2026-12-19T08:00');
-  r = L.buildTimes({ date: '2026-12-18', start: '00:02', end: '00:15' }, o, now);
-  assert.deepEqual([r.start, r.end, r.date], [t('2026-12-19T00:02'), o.end, '2026-12-19']);
-  // und zurück: 00:02 → 23:55
-  const o2 = { start: t('2026-12-19T00:02:00'), end: t('2026-12-19T00:15:10') };
-  r = L.buildTimes({ date: '2026-12-19', start: '23:55', end: '00:15' }, o2, now);
-  assert.deepEqual([r.start, r.end, r.nextDay, r.date], [t('2026-12-18T23:55'), o2.end, true, '2026-12-18']);
-  // nur das Ende geändert: der Beginn bleibt, wo er war
-  r = L.buildTimes({ date: '2026-12-18', start: '23:55', end: '00:20' }, o, now);
-  assert.deepEqual([r.start, r.end], [o.start, t('2026-12-19T00:20')]);
-  // laufende Uhr seit 23:55, nach Mitternacht auf 00:02 gestellt
-  r = L.buildTimes({ date: '2026-12-18', start: '00:02', end: null }, { start: t('2026-12-18T23:55:30'), end: null }, t('2026-12-19T00:10'));
-  assert.deepEqual([r.start, r.date], [t('2026-12-19T00:02'), '2026-12-19']);
-  // … aber nicht in die Zukunft – und auch nicht still einen Tag zurück
-  r = L.buildTimes({ date: '2026-12-18', start: '00:30', end: null }, { start: t('2026-12-18T23:55:30'), end: null }, t('2026-12-19T00:10'));
-  assert.match(r.error, /Der Beginn liegt in der Zukunft/);
-  r = L.buildMoment({ date: '2026-12-18', time: '00:30' }, t('2026-12-18T23:50:10'), t('2026-12-19T00:20'));
-  assert.match(r.error, /Zukunft/);
-  r = L.buildTimes({ date: '2026-12-19', start: '15:30', end: '15:40' }, { start: t('2026-12-19T14:00'), end: t('2026-12-19T14:20') }, t('2026-12-19T15:00'));
-  assert.match(r.error, /Der Beginn liegt in der Zukunft/, 'vorhandener Eintrag springt nicht auf gestern');
+  const r = L.buildMoment({ date: '2026-12-17', time: '10:00', dateFixed: true }, null, t('2026-12-19T09:00'));
+  assert.deepEqual([r.time, r.date], [t('2026-12-17T10:00'), '2026-12-17']);
 });
 test('Große Korrekturen bleiben am Tag, der im Formular steht', () => {
-  const B = (now, o, start, end) => { const r = L.buildTimes({ date: L.dateValue(o.start), start, end }, o, t(now)); return r.error || [r.start, r.end]; };
-  const M = (now, o, time) => { const r = L.buildMoment({ date: L.dateValue(o), time }, o, t(now)); return r.error || r.time; };
+  const M = (now, o, time) => { const r = L.buildMoment({ date: L.dateValue(t(o)), time }, t(o), t(now)); return r.error || r.time; };
   // falscher Eintrag erwischt: morgens ↔ abends, auch genau 12 Stunden
-  const m = { start: t('2026-12-19T06:00'), end: t('2026-12-19T06:20') };
-  assert.deepEqual(B('2026-12-19T21:00', m, '19:00', '19:20'), [t('2026-12-19T19:00'), t('2026-12-19T19:20')]);
-  assert.deepEqual(B('2026-12-19T21:00', m, '18:00', '18:20'), [t('2026-12-19T18:00'), t('2026-12-19T18:20')]);
-  const ev = { start: t('2026-12-19T20:40'), end: t('2026-12-19T21:00') };
-  assert.deepEqual(B('2026-12-19T21:05', ev, '08:10', '08:30'), [t('2026-12-19T08:10'), t('2026-12-19T08:30')], 'nicht „liegt in der Zukunft“');
-  const mo = { start: t('2026-12-19T08:00'), end: t('2026-12-19T08:20') };
-  assert.deepEqual(B('2026-12-19T21:05', mo, '20:30', '20:50'), [t('2026-12-19T20:30'), t('2026-12-19T20:50')], 'nicht gestern');
-  assert.match(B('2026-12-19T21:05', mo, '22:00', '22:20'), /Der Beginn liegt in der Zukunft/);
-  // nur der Beginn weit verschoben, Ende unberührt: kein stiller Sprung, sondern Nachfrage
-  assert.equal(B('2026-12-19T21:00', m, '19:00', '06:20'), 'Das Ende liegt vor dem Beginn.');
-  assert.deepEqual(B('2026-12-19T21:00', m, '05:50', '06:20'), [t('2026-12-19T05:50'), m.end]);
+  assert.equal(M('2026-12-19T21:00', '2026-12-19T06:00', '19:00'), t('2026-12-19T19:00'));
+  assert.equal(M('2026-12-19T21:00', '2026-12-19T06:00', '18:00'), t('2026-12-19T18:00'));
+  assert.equal(M('2026-12-19T21:05', '2026-12-19T20:40', '08:10'), t('2026-12-19T08:10'), 'nicht „liegt in der Zukunft“');
+  assert.equal(M('2026-12-19T21:05', '2026-12-19T08:00', '20:30'), t('2026-12-19T20:30'), 'nicht gestern');
+  assert.match(M('2026-12-19T21:05', '2026-12-19T08:00', '22:00'), /Zukunft/);
   // älterer Eintrag: bleibt an seinem Tag
-  const old = { start: t('2026-12-10T14:00'), end: t('2026-12-10T14:20') };
-  assert.deepEqual(B('2026-12-19T15:00', old, '02:00', '02:20'), [t('2026-12-10T02:00'), t('2026-12-10T02:20')]);
-  assert.deepEqual(B('2026-12-19T15:00', old, '23:00', '23:20'), [t('2026-12-10T23:00'), t('2026-12-10T23:20')]);
-  const y = { start: t('2026-12-18T23:00'), end: t('2026-12-18T23:20') };
-  assert.deepEqual(B('2026-12-19T10:00', y, '08:00', '08:20'), [t('2026-12-18T08:00'), t('2026-12-18T08:20')], 'gezeigter Tag gilt');
-  // Windeln genauso
-  assert.equal(M('2026-12-19T22:00', t('2026-12-19T07:10'), '20:10'), t('2026-12-19T20:10'));
-  assert.equal(M('2026-12-19T21:05', t('2026-12-19T21:00:12'), '08:30'), t('2026-12-19T08:30'));
-  assert.equal(M('2026-12-19T21:05', t('2026-12-19T20:00'), '07:00'), t('2026-12-19T07:00'));
-  assert.match(M('2026-12-19T21:05', t('2026-12-19T08:00'), '23:00'), /Zukunft/);
-  assert.equal(M('2026-12-19T09:00', t('2026-12-18T23:50'), '08:30'), t('2026-12-18T08:30'));
-  // kleine Korrektur, die in die Zukunft führt: ablehnen statt einen Tag zurückspringen
-  assert.match(M('2026-12-19T00:20', t('2026-12-18T23:50:10'), '00:30'), /Zukunft/);
-});
-test('Uhr vergessen zu stoppen: der neue Beginn gehört zum Ende', () => {
-  const lg = { start: t('2026-12-18T20:00:10'), end: t('2026-12-19T09:00:20') };
-  const now = t('2026-12-19T09:00:25');
-  const B = (o, start, end) => { const r = L.buildTimes({ date: L.dateValue(o.start), start, end }, o, now); return r.error || [r.start, r.end, r.date]; };
-  assert.equal(B(lg, '20:00', '09:00'), 'Das wären 13 Std. Bitte die Zeiten prüfen.');
-  assert.deepEqual(B(lg, '08:40', '09:00'), [t('2026-12-19T08:40'), lg.end, '2026-12-19'], 'heute, nicht gestern 08:40');
-  assert.deepEqual(B(lg, '08:40', '08:55'), [t('2026-12-19T08:40'), t('2026-12-19T08:55'), '2026-12-19']);
-  assert.deepEqual(B(lg, '20:00', '20:25'), [lg.start, t('2026-12-18T20:25'), '2026-12-18'], 'oder: gestern Abend gestillt, Ende korrigiert');
-  assert.equal(B(lg, '20:30', '09:00'), 'Das wären 12 Std 30 Min. Bitte die Zeiten prüfen.');
-  const lg3 = { start: t('2026-12-16T20:00:10'), end: t('2026-12-19T09:00:20') };
-  assert.deepEqual(B(lg3, '08:40', '09:00'), [t('2026-12-19T08:40'), lg3.end, '2026-12-19'], 'auch nach mehreren Tagen');
-});
-test('Beginn der laufenden Uhr: die letzte passende Uhrzeit, nie die Zukunft', () => {
-  const R = (now, s0, start) => { const r = L.buildTimes({ date: L.dateValue(s0), start, end: null }, { start: s0, end: null }, t(now)); return r.error || r.start; };
-  assert.equal(R('2026-12-19T09:00:20', t('2026-12-18T20:00:10'), '08:50'), t('2026-12-19T08:50'), 'läuft seit gestern: 08:50 ist heute');
-  assert.equal(R('2026-12-19T00:10', t('2026-12-18T23:55:30'), '00:02'), t('2026-12-19T00:02'));
-  assert.equal(R('2026-12-19T00:10', t('2026-12-18T23:55:30'), '23:50'), t('2026-12-18T23:50'));
-  assert.match(R('2026-12-19T00:10', t('2026-12-18T23:55:30'), '00:30'), /Der Beginn liegt in der Zukunft/);
-  assert.match(R('2026-12-19T09:00', t('2026-12-19T08:50'), '12:00'), /Der Beginn liegt in der Zukunft/);
-  assert.equal(R('2026-12-19T09:00', t('2026-12-19T08:50'), '21:30'), t('2026-12-18T21:30'));
-  assert.equal(R('2026-12-19T09:00', t('2026-12-19T08:50:42'), '08:50'), t('2026-12-19T08:50:42'), 'gleiche Minute behält die Sekunden');
+  assert.equal(M('2026-12-19T15:00', '2026-12-10T14:00', '02:00'), t('2026-12-10T02:00'));
+  assert.equal(M('2026-12-19T15:00', '2026-12-10T14:00', '23:00'), t('2026-12-10T23:00'));
+  assert.equal(M('2026-12-19T10:00', '2026-12-18T23:00', '08:00'), t('2026-12-18T08:00'), 'gezeigter Tag gilt');
+  assert.equal(M('2026-12-19T22:00', '2026-12-19T07:10', '20:10'), t('2026-12-19T20:10'));
+  assert.equal(M('2026-12-19T21:05', '2026-12-19T21:00:12', '08:30'), t('2026-12-19T08:30'));
+  assert.match(M('2026-12-19T21:05', '2026-12-19T08:00', '23:00'), /Zukunft/);
+  assert.equal(M('2026-12-19T09:00', '2026-12-18T23:50', '08:30'), t('2026-12-18T08:30'));
+  // kleine Korrektur über Mitternacht: der Tag wechselt mit, in beide Richtungen
+  assert.equal(M('2026-12-19T08:00', '2026-12-18T23:55:30', '00:02'), t('2026-12-19T00:02'));
+  assert.equal(M('2026-12-19T08:00', '2026-12-19T00:02', '23:55'), t('2026-12-18T23:55'));
+  // … führt sie in die Zukunft: ablehnen statt einen Tag zurückspringen
+  assert.match(M('2026-12-19T00:20', '2026-12-18T23:50:10', '00:30'), /Zukunft/);
+  assert.match(M('2026-12-19T15:00', '2026-12-19T14:00', '15:30'), /Zukunft/);
 });
 test('Geänderte Uhrzeit: abgelehnt wird nur echte Zukunft, der Tag wechselt nur bei kleiner Korrektur', () => {
   let seed = 5;
@@ -253,43 +147,26 @@ test('Geänderte Uhrzeit: abgelehnt wird nur echte Zukunft, der Tag wechselt nur
 test('Zeitumstellung im Herbst: doppelte Stunde', () => {
   const z = (s) => new Date(s).getTime();
   const now = z('2026-10-25T12:00:00+01:00');
+  const M = (time, orig, at = now, fixed = false) => L.buildMoment({ date: '2026-10-25', time, dateFixed: fixed }, orig, at).time;
   // Eintrag in der zweiten 2-Uhr-Stunde: unverändert speichern verschiebt nichts
-  let o = { start: z('2026-10-25T02:10:20+01:00'), end: z('2026-10-25T02:40:05+01:00') };
-  let r = L.buildTimes({ date: '2026-10-25', start: '02:10', end: '02:40' }, o, now);
-  assert.deepEqual([r.start, r.end], [o.start, o.end]);
-  r = L.buildTimes({ date: '2026-10-25', start: '02:10', end: '02:40', dateFixed: true }, o, now);
-  assert.deepEqual([r.start, r.end], [o.start, o.end]);
-  // 02:50–03:10 nach der Umstellung bleibt 20 Minuten
-  o = { start: z('2026-10-25T02:50:00+01:00'), end: z('2026-10-25T03:10:00+01:00') };
-  r = L.buildTimes({ date: '2026-10-25', start: '02:50', end: '03:10' }, o, now);
-  assert.equal(r.end - r.start, 20 * MIN);
-  // Eintrag über die Umstellung: 02:50 (Sommerzeit) bis 02:10 (Winterzeit) = 20 Minuten
-  o = { start: z('2026-10-25T02:50:00+02:00'), end: z('2026-10-25T02:10:00+01:00') };
-  r = L.buildTimes({ date: '2026-10-25', start: '02:50', end: '02:10' }, o, now);
-  assert.deepEqual([r.start, r.end, r.error], [o.start, o.end, undefined]);
-  r = L.buildTimes({ date: '2026-10-25', start: '02:50', end: '02:15' }, o, now);
-  assert.equal(r.end, z('2026-10-25T02:15:00+01:00'), 'Ende: erster Zeitpunkt nach dem Beginn');
-  r = L.buildTimes({ date: '2026-10-25', start: '02:45', end: '02:10' }, o, now);
-  assert.equal(r.start, z('2026-10-25T02:45:00+02:00'), 'geänderter Beginn bleibt in derselben der beiden Stunden');
-  assert.equal(r.end, o.end);
-  // 02:10 (erste Stunde) bis 02:20 (zweite Stunde) = 70 Minuten; nur der Beginn ändert sich: das Ende bleibt, wo es war
-  o = { start: z('2026-10-25T02:10:20+02:00'), end: z('2026-10-25T02:20:40+01:00') };
-  r = L.buildTimes({ date: '2026-10-25', start: '02:11', end: '02:20' }, o, now);
-  assert.deepEqual([r.start, r.end], [z('2026-10-25T02:11:00+02:00'), o.end], 'nicht plötzlich 9 Minuten');
+  const late = z('2026-10-25T02:30:15+01:00'), early = z('2026-10-25T02:30:15+02:00');
+  assert.deepEqual([M('02:30', late), M('02:30', late, now, true), M('02:30', early), M('02:30', early, now, true)], [late, late, early, early]);
+  // geändert: bleibt in derselben der beiden Stunden
+  assert.equal(M('02:35', late), z('2026-10-25T02:35:00+01:00'));
+  assert.equal(M('02:25', early), z('2026-10-25T02:25:00+02:00'));
   // neu eintragen: das Vorkommen, das am nächsten an jetzt liegt und nicht in der Zukunft
-  r = L.buildTimes({ date: '2026-10-25', start: '02:10', end: '02:40' }, null, z('2026-10-25T02:45:00+01:00'));
-  assert.deepEqual([r.start, r.end], [z('2026-10-25T02:10:00+01:00'), z('2026-10-25T02:40:00+01:00')]);
-  r = L.buildTimes({ date: '2026-10-25', start: '02:10', end: '02:40' }, null, z('2026-10-25T02:45:00+02:00'));
-  assert.deepEqual([r.start, r.end], [z('2026-10-25T02:10:00+02:00'), z('2026-10-25T02:40:00+02:00')]);
-  // Windel in der zweiten Stunde
-  const d = z('2026-10-25T02:30:15+01:00');
-  assert.equal(L.buildMoment({ date: '2026-10-25', time: '02:30' }, d, now).time, d);
-  assert.equal(L.buildMoment({ date: '2026-10-25', time: '02:35' }, d, now).time, z('2026-10-25T02:35:00+01:00'));
-  assert.equal(L.buildMoment({ date: '2026-10-25', time: '02:30' }, null, z('2026-10-25T02:40:00+01:00')).time, z('2026-10-25T02:30:00+01:00'));
+  assert.equal(M('02:30', null, z('2026-10-25T02:40:00+01:00')), z('2026-10-25T02:30:00+01:00'));
+  assert.equal(M('02:30', null, z('2026-10-25T02:40:00+02:00')), z('2026-10-25T02:30:00+02:00'));
+  assert.equal(M('02:50', null, z('2026-10-25T02:40:00+01:00')), z('2026-10-25T02:50:00+02:00'), 'in der zweiten Stunde: 02:50 war es schon einmal');
   // Frühjahr: 02:30 gibt es nicht – kein Absturz, nichts in der Zukunft
-  r = L.buildTimes({ date: '2026-03-29', start: '02:30', end: '03:40' }, null, z('2026-03-29T12:00:00+02:00'));
+  const noon = z('2026-03-29T12:00:00+02:00'), r = L.buildMoment({ date: '2026-03-29', time: '02:30' }, null, noon);
   assert.equal(r.error, undefined);
-  assert.ok(r.start < r.end && r.end <= z('2026-03-29T12:00:00+02:00'));
+  assert.ok(r.time <= noon && r.date === '2026-03-29');
+  // Abstand über die Umstellung: 02:50 (Sommerzeit) bis 02:10 (Winterzeit) sind 20 Minuten
+  const db = L.emptyDb();
+  L.addBottle(db, { time: z('2026-10-25T02:50:00+02:00'), ml: 60 });
+  L.addBottle(db, { time: z('2026-10-25T02:10:00+01:00'), ml: 70 });
+  assert.deepEqual(L.groupDays(db.bottles, [], now, 7).groups[0].rows.map((x) => [x.bottle.ml, x.gap]), [[70, 20], [60, null]]);
 });
 test('Unverändert speichern ändert nie etwas (Stichproben rund ums Jahr)', () => {
   let seed = 7;
@@ -297,15 +174,11 @@ test('Unverändert speichern ändert nie etwas (Stichproben rund ums Jahr)', () 
   const centers = [t('2026-10-25T02:30'), t('2026-03-29T02:30'), t('2026-12-31T23:50'), t('2026-07-01T12:00'), t('2027-10-31T02:30')];
   for (let i = 0; i < 30000; i++) {
     const c = centers[i % centers.length];
-    const start = c + Math.floor((rnd() - 0.5) * 6 * 3600) * 1000;
-    const end = start + Math.floor(rnd() * 4.9 * 3600) * 1000;
-    const now = end + Math.floor(rnd() * 72 * 3600) * 1000 + 60000;
-    const o = { start, end };
+    const at = c + Math.floor((rnd() - 0.5) * 6 * 3600) * 1000;
+    const now = at + Math.floor(rnd() * 72 * 3600) * 1000 + 60000;
     for (const fixed of [false, true]) {
-      const r = L.buildTimes({ date: L.dateValue(start), start: L.clock(start), end: L.clock(end), dateFixed: fixed }, o, now);
-      assert.deepEqual([r.start, r.end, r.error], [start, end, undefined], `${new Date(start).toISOString()} – ${new Date(end).toISOString()}`);
-      const m = L.buildMoment({ date: L.dateValue(start), time: L.clock(start), dateFixed: fixed }, start, now);
-      assert.equal(m.time, start);
+      const m = L.buildMoment({ date: L.dateValue(at), time: L.clock(at), dateFixed: fixed }, at, now);
+      assert.deepEqual([m.time, m.date, m.error], [at, L.dateValue(at), undefined], new Date(at).toISOString());
     }
   }
 });
@@ -318,64 +191,32 @@ test('Neu eintragen landet nie in der Zukunft und nie mehr als einen Tag zurück
     const h = Math.floor(rnd() * 24), mi = Math.floor(rnd() * 60);
     const time = L.pad(h) + ':' + L.pad(mi);
     const m = L.buildMoment({ date: L.dateValue(now), time }, null, now);
-    const r = L.buildTimes({ date: L.dateValue(now), start: time, end: null }, null, now);
     // dieselbe Uhrzeit heute (alle Vorkommen, falls die Stunde doppelt ist)
     const today = new Date(now); today.setHours(h, mi, 0, 0);
     const ahead = today.getTime() - now;
     if (m.error) {
       // abgelehnt wird nur, was heute noch bevorsteht und höchstens 6 Stunden (plus doppelte Stunde) entfernt ist
       assert.ok(ahead > -3600000 && ahead <= 7 * 3600000, `${time} um ${new Date(now).toISOString()} abgelehnt`);
-      assert.ok(r.error);
       continue;
     }
     assert.ok(m.time <= now && now - m.time < 25 * 3600000, `${time} um ${new Date(now).toISOString()} → ${new Date(m.time).toISOString()}`);
-    assert.equal(r.start, m.time);
-    assert.equal(r.date, L.dateValue(r.start));
+    assert.equal(m.date, L.dateValue(m.time));
   }
 });
-test('Formular: gleiche Minute erlaubt', () => {
-  const r = L.buildTimes({ date: '2026-12-19', start: '14:05', end: '14:05' }, null, t('2026-12-19T15:00'));
-  assert.equal(r.end - r.start, 0);
-  assert.equal(r.nextDay, false);
-});
-test('Formular: Sekunden bleiben bei unveränderter Minute', () => {
-  const o = { start: t('2026-12-19T14:05:40'), end: t('2026-12-19T14:05:55') };
-  let r = L.buildTimes({ date: '2026-12-19', start: '14:05', end: '14:05' }, o, t('2026-12-19T15:00'));
-  assert.equal(r.start, o.start);
-  assert.equal(r.end, o.end);
-  assert.equal(r.nextDay, false);
-  const o2 = { start: t('2026-12-19T14:05:40'), end: t('2026-12-19T14:30:10') };
-  r = L.buildTimes({ date: '2026-12-19', start: '14:00', end: '14:30' }, o2, t('2026-12-19T15:00'));
-  assert.equal(r.start, t('2026-12-19T14:00'));
-  assert.equal(r.end, o2.end);
-  const o3 = { start: t('2026-12-18T23:50:20'), end: t('2026-12-19T00:20:30') };
-  r = L.buildTimes({ date: '2026-12-18', start: '23:50', end: '00:20' }, o3, t('2026-12-19T09:00'));
-  assert.equal(r.start, o3.start);
-  assert.equal(r.end, o3.end);
-  assert.equal(r.nextDay, true);
-});
-test('Formular: laufendes Stillen (ohne Ende)', () => {
-  const r = L.buildTimes({ date: '2026-12-19', start: '14:05', end: null }, { start: t('2026-12-19T14:07:12'), end: null }, t('2026-12-19T14:30'));
-  assert.equal(r.start, t('2026-12-19T14:05'));
-  assert.equal(r.end, null);
-});
 test('Formular: kaputte Eingaben', () => {
-  const now = t('2026-12-19T15:00');
-  assert.ok(L.buildTimes({ date: '', start: '14:05', end: '14:30' }, null, now).error);
-  assert.ok(L.buildTimes({ date: '2026-12-19', start: '', end: '14:30' }, null, now).error);
-  assert.ok(L.buildTimes({ date: '2026-12-19', start: '14:05', end: '' }, null, now).error);
-  assert.ok(L.buildTimes({ date: '2026-12-19', start: '25:00', end: '14:30' }, null, now).error);
-  assert.ok(L.buildTimes({ date: '2026-02-31', start: '10:00', end: '10:30' }, null, now).error);
-  assert.ok(L.buildTimes({ date: '1990-01-01', start: '10:00', end: '10:30' }, null, now).error);
-  assert.ok(L.buildTimes({}, null, now).error);
-  const ok = L.buildTimes({ date: '2026-12-19', start: '14:05:00', end: '14:30:00.000' }, null, now);
-  assert.equal(ok.error, undefined);
+  const now = t('2026-12-19T15:00'), E = (date, time) => L.buildMoment({ date, time }, null, now).error;
+  assert.equal(E('', '14:05'), 'Bitte ein Datum wählen.');
+  assert.equal(E('2026-12-19', ''), 'Bitte die Uhrzeit wählen.');
+  for (const [date, time] of [['2026-12-19', '25:00'], ['2026-12-19', '14:60'], ['2026-02-31', '10:00'], ['1990-01-01', '10:00'], ['19.12.2026', '10:00']]) assert.ok(E(date, time), date + ' ' + time);
+  assert.ok(L.buildMoment({}, null, now).error);
+  assert.equal(E('2026-12-19', '14:05:00'), undefined);
+  assert.equal(E('2026-12-19', '14:05:00.000'), undefined);
 });
 
 /* ---------- Speichern ---------- */
 function sample(n, base = t('2026-12-19T12:00')) {
   const db = L.emptyDb();
-  for (let i = 0; i < n; i++) L.addEntry(db, { start: base - i * 3 * 3600000, end: base - i * 3 * 3600000 + 20 * MIN, side: i % 2 ? 'L' : 'R' });
+  for (let i = 0; i < n; i++) Alt.addEntry(db, { start: base - i * 3 * 3600000, end: base - i * 3 * 3600000 + 20 * MIN, side: i % 2 ? 'L' : 'R' });
   return db;
 }
 test('Leerer Speicher', () => {
@@ -472,49 +313,75 @@ test('Müll wird aussortiert', () => {
   assert.equal(db.lastBackup, 0);
 });
 
-/* ---------- Änderungen ---------- */
-test('Start, Stopp, Verwerfen', () => {
+/* ---------- Was aus 1.3 übrig ist: Stillzeiten und eine laufende Uhr ---------- */
+test('Eine laufende Uhr aus 1.3 lässt sich als Stillzeit ablegen (beim Wechsel in ein anderes Tagebuch)', () => {
   const db = L.emptyDb();
-  assert.equal(L.startRunning(db, t('2026-12-19T14:05:40')), true);
-  assert.equal(L.startRunning(db, t('2026-12-19T14:06')), false);
-  assert.equal(L.toggleRunningSide(db, 'L'), true);
+  assert.equal(L.stopRunning(db, t('2026-12-19T14:30:10')), null, 'es läuft keine');
+  Alt.startRunning(db, t('2026-12-19T14:05:40'));
+  Alt.toggleRunningSide(db, 'L');
   const e = L.stopRunning(db, t('2026-12-19T14:30:10'));
-  assert.equal(e.start, t('2026-12-19T14:05:40'));
-  assert.equal(e.side, 'L');
-  assert.equal(db.running, null);
-  assert.equal(L.stopRunning(db, Date.now()), null);
-  L.startRunning(db, t('2026-12-19T15:00'));
+  assert.deepEqual([e.start, e.end, e.side, db.running, db.entries.length], [t('2026-12-19T14:05:40'), t('2026-12-19T14:30:10'), 'L', null, 1]);
+  Alt.startRunning(db, t('2026-12-19T15:00'));
   const skew = L.stopRunning(db, t('2026-12-19T14:59'));
   assert.equal(skew.end, skew.start, 'Uhr zurückgestellt: Dauer 0');
-  L.startRunning(db, t('2026-12-19T16:00'));
-  const r = L.discardRunning(db);
-  assert.equal(db.running, null);
-  assert.equal(L.restoreRunning(db, r), true);
-  assert.equal(db.running.start, t('2026-12-19T16:00'));
-  assert.equal(L.restoreRunning(db, r), false);
 });
-test('Seiten umschalten', () => {
-  assert.equal(L.toggleSide('', 'L'), 'L');
-  assert.equal(L.toggleSide('L', 'R'), 'LR');
-  assert.equal(L.toggleSide('LR', 'L'), 'R');
-  assert.equal(L.toggleSide('R', 'R'), '');
+test('Frühere Stillzeiten zum Nachlesen, nach Tagen', () => {
+  const now = t('2026-12-26T10:00'), db = L.emptyDb();
+  const add = (s, e, side = '') => Alt.addEntry(db, { start: t(s), end: t(e), side });
+  assert.deepEqual(L.feedDays(db.entries, now), []);
+  add('2026-12-25T08:10', '2026-12-25T08:30', 'L');
+  add('2026-12-25T11:05', '2026-12-25T11:25');
+  add('2026-12-24T23:50', '2026-12-25T00:10', 'LR');
+  add('2026-12-26T06:00', '2026-12-26T06:15', 'R');
+  assert.deepEqual(L.feedDays(db.entries, now), [
+    { label: 'Heute', items: ['06:00–06:15 Rechts'] },
+    { label: 'Gestern', items: ['11:05–11:25', '08:10–08:30 Links'] },
+    { label: 'Do, 24. Dez.', items: ['23:50–00:10 Beide Seiten'] }]);
 });
-test('Hinzufügen, Ändern, Löschen', () => {
-  const db = sample(3);
-  const e = L.addEntry(db, { start: t('2026-12-19T13:00'), end: t('2026-12-19T13:10'), side: 'R' });
-  assert.equal(db.entries[0].id, e.id, 'neueste zuerst');
-  assert.equal(L.updateEntry(db, e.id, { start: e.start, end: e.end, side: 'R' }), null, 'unverändert');
-  const u = L.updateEntry(db, e.id, { start: t('2026-12-18T01:00'), end: t('2026-12-18T01:10'), side: '' });
-  assert.equal(u.id, e.id);
-  assert.equal(db.entries[db.entries.length - 1].id, e.id, 'neu sortiert');
-  assert.equal(L.updateEntry(db, 'gibtsnicht', u), null);
-  const removed = L.deleteEntry(db, e.id);
-  assert.equal(removed.id, e.id);
-  assert.equal(L.getEntry(db, e.id), null);
-  const back = L.addEntry(db, removed);
-  assert.equal(back.id, e.id, 'Rückgängig behält die Kennung');
-  assert.equal(L.addEntry(db, { start: 1, end: 2 }), null);
+test('Der Speicher von 1.3.9 geht durch 2.0 verlustfrei hindurch, 1.3.9 liest ihn danach auch wieder', () => {
+  assert.equal(L.SCHEMA, Alt.SCHEMA);
+  assert.deepEqual([L.KEY, L.KEY_PREV, L.KEY_RESCUE], [Alt.KEY, Alt.KEY_PREV, Alt.KEY_RESCUE]);
+  const s = new Mem(), old = Alt.load(s).db;
+  for (let i = 0; i < 40; i++) {
+    Alt.addEntry(old, { start: t('2026-12-20T06:00') + i * 97 * MIN, end: t('2026-12-20T06:18') + i * 97 * MIN, side: ['L', 'R', 'LR', ''][i % 4] });
+    Alt.addBottle(old, { time: t('2026-12-20T07:00') + i * 131 * MIN, ml: 40 + i });
+    Alt.addDiaper(old, { time: t('2026-12-20T07:10') + i * 113 * MIN, kind: ['N', 'S', 'NS'][i % 3] });
+  }
+  Alt.startRunning(old, t('2026-12-24T22:00:07'));
+  Alt.toggleRunningSide(old, 'R');
+  old.settings.target = 150;
+  old.lastBackup = t('2026-12-22T09:00');
+  Alt.save(s, old);
+  const raw = s.getItem(L.KEY), db = L.load(s).db;
+  assert.equal(JSON.stringify(db), JSON.stringify(old), 'genau derselbe Stand');
+  assert.equal(L.save(s, db), false, 'Öffnen allein schreibt nichts');
+  assert.equal(s.getItem(L.KEY), raw);
+  // in 2.0 etwas eintragen, ändern, löschen: Stillzeiten und Uhr rührt das nicht an
+  L.addBottle(db, { time: t('2026-12-26T09:00'), ml: 90 });
+  L.updateBottle(db, db.bottles[3].id, { time: db.bottles[3].time, ml: 111 });
+  L.deleteDiaper(db, db.diapers[0].id);
+  L.save(s, db);
+  for (const X of [L, Alt]) {
+    const back = X.load(s);
+    assert.deepEqual([back.source, back.tooNew], ['main', false]);
+    assert.deepEqual(back.db.entries, old.entries);
+    assert.deepEqual(back.db.running, old.running);
+    assert.deepEqual([back.db.bottles.length, back.db.diapers.length, back.db.settings.target, back.db.lastBackup], [41, 39, 150, old.lastBackup]);
+  }
+  // Sicherungen gehen in beide Richtungen
+  for (const [von, nach] of [[L, Alt], [Alt, L]]) {
+    const p = nach.parseBackup(von.makeBackup(L.load(s).db, t('2026-12-26T10:00')));
+    assert.deepEqual([p.error, p.entries.length, p.bottles.length, p.diapers.length, p.target], [undefined, 40, 41, 39, 150]);
+    assert.deepEqual(p.entries, old.entries);
+  }
+  // auch hier gilt der Schutz: Ein Stand, in dem die Stillzeiten fehlen, wird nicht geschrieben
+  const less = L.load(s).db;
+  less.entries = [];
+  assert.throws(() => L.save(s, less), (e) => e.code === 'shrink');
+  assert.equal(L.load(s).db.entries.length, 40);
 });
+
+/* ---------- Sicherung ---------- */
 test('Sicherung: erstellen, einlesen, zusammenführen', () => {
   const db = sample(4);
   db.settings.target = 150;
@@ -537,40 +404,39 @@ test('Sicherung: erstellen, einlesen, zusammenführen', () => {
 /* ---------- Anzeige ---------- */
 test('Verlauf nach Tagen mit Abständen', () => {
   const db = L.emptyDb();
-  const add = (s, e) => L.addEntry(db, { start: t(s), end: t(e) });
-  add('2026-12-19T09:00', '2026-12-19T09:20');
-  add('2026-12-19T06:10', '2026-12-19T06:30');
-  add('2026-12-18T23:40', '2026-12-19T00:05');
-  add('2026-12-18T20:00', '2026-12-18T20:15');
-  add('2026-12-16T08:00', '2026-12-16T08:20');
+  ['2026-12-19T09:00', '2026-12-19T06:10', '2026-12-18T23:40', '2026-12-18T20:00', '2026-12-16T08:00'].forEach((s, i) => L.addBottle(db, { time: t(s), ml: 60 + i }));
   const now = t('2026-12-19T10:00');
-  const g = L.groupDays(db.entries, [], now, 7);
+  const g = L.groupDays(db.bottles, [], now, 7);
   assert.deepEqual(g.groups.map((x) => x.label), ['Heute', 'Gestern', 'Mi, 16. Dez.']);
   assert.deepEqual(g.groups.map((x) => x.rows.length), [2, 2, 1]);
+  assert.deepEqual(g.groups.map((x) => x.rows.map((r) => r.bottle.ml)), [[60, 61], [62, 63], [64]], 'neueste zuerst');
   assert.equal(g.groups[0].rows[0].gap, 170);
   assert.equal(g.groups[0].rows[1].gap, 390, 'Abstand über Mitternacht');
   assert.equal(g.groups[2].rows[0].gap, null);
   assert.equal(g.more, false);
-  const g2 = L.groupDays(db.entries, [], now, 2);
+  const g2 = L.groupDays(db.bottles, [], now, 2);
   assert.equal(g2.groups.length, 2);
   assert.equal(g2.more, true);
   assert.equal(g2.groups[1].rows[1].gap, 3600, 'Abstand zum nicht gezeigten Tag stimmt trotzdem');
 });
-test('Große Anzeige und nächstes Stillen', () => {
+test('Große Anzeige und nächste Pre-Milch', () => {
   const db = L.emptyDb();
   assert.equal(L.heroInfo(db, Date.now()), null);
-  L.addEntry(db, { start: t('2026-12-19T14:05'), end: t('2026-12-19T14:30') });
+  Alt.addEntry(db, { start: t('2026-12-19T15:00'), end: t('2026-12-19T15:20') });
+  L.addDiaper(db, { time: t('2026-12-19T15:30'), kind: 'N' });
+  assert.equal(L.heroInfo(db, t('2026-12-19T16:20')), null, 'Windeln und frühere Stillzeiten zählen hier nicht');
+  L.addBottle(db, { time: t('2026-12-19T10:00'), ml: 80 });
+  L.addBottle(db, { time: t('2026-12-19T14:05'), ml: 90 });
   let h = L.heroInfo(db, t('2026-12-19T16:20'));
-  assert.equal(h.since, 135);
-  assert.equal(h.next, null);
+  assert.deepEqual([h.last.ml, h.since, h.next, h.overdue], [90, 135, null, false]);
   db.settings.target = 180;
   h = L.heroInfo(db, t('2026-12-19T16:20'));
-  assert.equal(L.clock(h.next), '17:05');
-  assert.equal(h.overdue, false);
+  assert.deepEqual([L.clock(h.next), h.overdue], ['17:05', false]);
   h = L.heroInfo(db, t('2026-12-19T17:30'));
-  assert.equal(h.overdue, true);
+  assert.deepEqual([L.clock(h.next), h.overdue], ['17:05', true]);
   h = L.heroInfo(db, t('2026-12-20T08:00'));
   assert.equal(h.next, null, 'nach 12 Std nicht mehr anzeigen');
+  assert.equal(L.heroInfo(db, t('2026-12-19T14:00')).since, 0, 'Uhr verstellt: nie weniger als 0');
 });
 
 /* ---------- Windeln ---------- */
@@ -651,16 +517,16 @@ test('Windeln: Formular', () => {
   assert.equal(L.whenText(t('2026-12-19T09:05'), now), 'heute, 09:05');
   assert.equal(L.whenText(t('2026-12-16T08:10'), now), 'Mi, 16. Dez., 08:10');
 });
-test('Verlauf: Stillzeiten und Windeln nach Tagen', () => {
+test('Verlauf: Pre-Milch und Windeln nach Tagen', () => {
   const db = L.emptyDb();
-  L.addEntry(db, { start: t('2026-12-19T09:00'), end: t('2026-12-19T09:20') });
-  L.addEntry(db, { start: t('2026-12-17T08:00'), end: t('2026-12-17T08:20') });
+  L.addBottle(db, { time: t('2026-12-19T09:00'), ml: 60 });
+  L.addBottle(db, { time: t('2026-12-17T08:00'), ml: 50 });
   L.addDiaper(db, { time: t('2026-12-19T09:30'), kind: 'N' });
   L.addDiaper(db, { time: t('2026-12-19T07:00'), kind: 'NS' });
   L.addDiaper(db, { time: t('2026-12-18T23:59:59'), kind: 'S' });
   L.addDiaper(db, { time: t('2026-12-15T12:00'), kind: 'N' });
   const now = t('2026-12-19T10:00');
-  const g = L.groupDays(db.entries, db.diapers, now, 7);
+  const g = L.groupDays(db.bottles, db.diapers, now, 7);
   assert.deepEqual(g.groups.map((x) => x.label), ['Heute', 'Gestern', 'Do, 17. Dez.', 'Di, 15. Dez.']);
   assert.deepEqual(g.groups.map((x) => x.rows.length), [1, 0, 1, 0]);
   assert.deepEqual(g.groups.map((x) => x.diapers.length), [2, 1, 0, 1]);
@@ -669,11 +535,10 @@ test('Verlauf: Stillzeiten und Windeln nach Tagen', () => {
   assert.equal(g.groups[0].diapers[0].time, t('2026-12-19T09:30'), 'neueste Windel zuerst');
   assert.equal(g.groups[0].rows[0].gap, 49 * 60, 'Abstand über den Windel-Tag hinweg');
   assert.equal(g.more, false);
-  const g2 = L.groupDays(db.entries, db.diapers, now, 3);
+  const g2 = L.groupDays(db.bottles, db.diapers, now, 3);
   assert.equal(g2.groups.length, 3);
   assert.equal(g2.more, true);
-  const g3 = L.groupDays([], [], now, 7);
-  assert.deepEqual(g3, { groups: [], more: false });
+  assert.deepEqual(L.groupDays([], [], now, 7), { groups: [], more: false });
 });
 
 /* ---------- Umstieg von Stand 1 (ohne Windeln) ---------- */
@@ -719,7 +584,7 @@ test('Schutz gegen Verschwinden gilt auch für Windeln', () => {
   assert.equal(L.save(s, one), true);
   const both = L.load(s).db;
   L.deleteDiaper(both, both.diapers[0].id);
-  L.deleteEntry(both, both.entries[0].id);
+  Alt.deleteEntry(both, both.entries[0].id);
   assert.equal(L.save(s, both), true, 'je eins weniger ist erlaubt');
 });
 test('Sicherung mit Windeln und alte Sicherung ohne', () => {
@@ -743,8 +608,8 @@ test('Sicherung mit Windeln und alte Sicherung ohne', () => {
   const twin = L.emptyDb();
   L.addDiaper(twin, { time: t('2026-12-19T13:05'), kind: 'N' });
   L.addDiaper(twin, { time: t('2026-12-19T13:05'), kind: 'N' });
-  L.addEntry(twin, { start: t('2026-12-19T12:00'), end: t('2026-12-19T12:20'), side: 'L' });
-  L.addEntry(twin, { start: t('2026-12-19T12:00'), end: t('2026-12-19T12:20'), side: 'R' });
+  Alt.addEntry(twin, { start: t('2026-12-19T12:00'), end: t('2026-12-19T12:20'), side: 'L' });
+  Alt.addEntry(twin, { start: t('2026-12-19T12:00'), end: t('2026-12-19T12:20'), side: 'R' });
   const tp = L.parseBackup(L.makeBackup(twin, t('2026-12-19T15:00')));
   const empty = L.emptyDb();
   assert.deepEqual([L.mergeEntries(empty, tp.entries), L.mergeDiapers(empty, tp.diapers)], [2, 2]);
@@ -785,7 +650,7 @@ test('Müll bei Windeln wird aussortiert', () => {
   assert.deepEqual(L.normalizeDb({ diapers: 'x' }).diapers, []);
 });
 
-/* ---------- Zufallstest ---------- */
+/* ---------- Zufallstest: 1.3.9 und 2.0 abwechselnd auf demselben Stand ---------- */
 test('Zufällige Abläufe zerstören nichts', () => {
   const s = new Mem();
   let seed = 42;
@@ -797,20 +662,20 @@ test('Zufällige Abläufe zerstören nichts', () => {
     const db = L.load(s).db;
     const op = Math.floor(rnd() * 13);
     let changed = false;
-    if (op === 0) changed = L.startRunning(db, now);
+    if (op === 0) changed = Alt.startRunning(db, now);
     else if (op === 1) { if (L.stopRunning(db, now)) { changed = true; expected++; } }
-    else if (op === 2) changed = !!L.discardRunning(db);
-    else if (op === 3 && db.entries.length) { L.deleteEntry(db, db.entries[Math.floor(rnd() * db.entries.length)].id); changed = true; expected--; }
-    else if (op === 4) { if (L.addEntry(db, { start: now - 40 * MIN, end: now - 20 * MIN })) { changed = true; expected++; } }
-    else if (op === 5 && db.entries.length) { const e = db.entries[0]; changed = !!L.updateEntry(db, e.id, { start: e.start - MIN, end: e.end, side: 'L' }); }
-    else if (op === 6) changed = L.toggleRunningSide(db, rnd() < 0.5 ? 'L' : 'R');
+    else if (op === 2) changed = !!Alt.discardRunning(db);
+    else if (op === 3 && db.entries.length) { Alt.deleteEntry(db, db.entries[Math.floor(rnd() * db.entries.length)].id); changed = true; expected--; }
+    else if (op === 4) { if (Alt.addEntry(db, { start: now - 40 * MIN, end: now - 20 * MIN })) { changed = true; expected++; } }
+    else if (op === 5 && db.entries.length) { const e = db.entries[0]; changed = !!Alt.updateEntry(db, e.id, { start: e.start - MIN, end: e.end, side: 'L' }); }
+    else if (op === 6) changed = Alt.toggleRunningSide(db, rnd() < 0.5 ? 'L' : 'R');
     else if (op === 7) { if (L.addDiaper(db, { time: now - Math.floor(rnd() * 30) * MIN, kind: ['N', 'S', 'NS'][Math.floor(rnd() * 3)] })) { changed = true; expectedD++; } }
     else if (op === 8 && db.diapers.length) { L.deleteDiaper(db, db.diapers[Math.floor(rnd() * db.diapers.length)].id); changed = true; expectedD--; }
     else if (op === 9 && db.diapers.length) { const d = db.diapers[Math.floor(rnd() * db.diapers.length)]; changed = !!L.updateDiaper(db, d.id, { time: d.time - MIN, kind: d.kind === 'N' ? 'S' : 'N' }); }
     else if (op === 10) { const ml = 10 + Math.floor(rnd() * 20) * 10; if (L.addBottle(db, { time: now - Math.floor(rnd() * 30) * MIN, ml })) { changed = true; expectedB++; expectedMl += ml; } }
     else if (op === 11 && db.bottles.length) { const gone = L.deleteBottle(db, db.bottles[Math.floor(rnd() * db.bottles.length)].id); changed = true; expectedB--; expectedMl -= gone.ml; }
     else if (op === 12 && db.bottles.length) { const b = db.bottles[Math.floor(rnd() * db.bottles.length)]; if (L.updateBottle(db, b.id, { time: b.time - MIN, ml: b.ml + 5 })) { changed = true; expectedMl += 5; } }
-    if (changed) L.save(s, db);
+    if (changed) (rnd() < 0.5 ? Alt : L).save(s, db);
     const check = L.load(s).db;
     assert.equal(check.entries.length, expected);
     assert.equal(check.diapers.length, expectedD);
@@ -822,10 +687,10 @@ test('Zufällige Abläufe zerstören nichts', () => {
     assert.equal(new Set(check.diapers.map((d) => d.id)).size, check.diapers.length, 'Windel-Kennungen eindeutig');
     for (let k = 1; k < check.entries.length; k++) assert.ok(check.entries[k - 1].start >= check.entries[k].start, 'sortiert');
     for (let k = 1; k < check.diapers.length; k++) assert.ok(check.diapers[k - 1].time >= check.diapers[k].time, 'Windeln sortiert');
-    const g = L.groupDays(check.entries, check.diapers, now, 1e9, check.bottles);
-    assert.equal(g.groups.reduce((n, x) => n + x.rows.length, 0), expected, 'Verlauf zeigt alle Stillzeiten');
+    assert.equal(L.feedDays(check.entries, now).reduce((n, x) => n + x.items.length, 0), expected, 'alle früheren Stillzeiten sind nachzulesen');
+    const g = L.groupDays(check.bottles, check.diapers, now, 1e9);
     assert.equal(g.groups.reduce((n, x) => n + x.diapers.length, 0), expectedD, 'Verlauf zeigt alle Windeln');
-    assert.equal(g.groups.reduce((n, x) => n + x.bottles.length, 0), expectedB, 'Verlauf zeigt alle Pre-Einträge');
+    assert.equal(g.groups.reduce((n, x) => n + x.rows.length, 0), expectedB, 'Verlauf zeigt alle Pre-Einträge');
     assert.equal(g.groups.reduce((n, x) => n + x.ml, 0), expectedMl, 'Tagessummen ergeben die Gesamtmenge');
     for (let k = 1; k < g.groups.length; k++) assert.ok(g.groups[k - 1].key > g.groups[k].key, 'Tage absteigend');
   }
@@ -884,8 +749,8 @@ test('Pre-Milch: Menge aus dem Formular', () => {
   }
   assert.equal(L.parseMl(75), 75);
   assert.equal(L.mlText(60), '60 ml');
-  assert.equal(L.bottleSummary(1, 60), 'Pre-Milch · 1 Mal · 60 ml');
-  assert.equal(L.bottleSummary(3, 210), 'Pre-Milch · 3 Mal · 210 ml');
+  assert.equal(L.bottleSummary(1, 60), '1 Mal · 60 ml');
+  assert.equal(L.bottleSummary(3, 210), '3 Mal · 210 ml');
 });
 test('Stand 2 (ohne Pre-Milch) wird gelesen und als Stand 3 gespeichert', () => {
   const s = new Mem();
@@ -1010,24 +875,17 @@ test('Sicherung mit Pre-Milch und ältere Sicherungen ohne', () => {
 test('Verlauf: Pre-Milch je Tag mit Summe', () => {
   const now = t('2026-12-21T15:00');
   const db = L.emptyDb();
-  L.addEntry(db, { start: t('2026-12-21T08:00'), end: t('2026-12-21T08:20'), side: 'L' });
   L.addBottle(db, { time: t('2026-12-21T08:25'), ml: 60 });
   L.addBottle(db, { time: t('2026-12-21T12:00'), ml: 90 });
   L.addBottle(db, { time: t('2026-12-20T23:50'), ml: 45 });
   L.addBottle(db, { time: t('2026-12-18T07:00'), ml: 30 });
   L.addDiaper(db, { time: t('2026-12-20T09:00'), kind: 'S' });
-  const g = L.groupDays(db.entries, db.diapers, now, 10, db.bottles);
+  const g = L.groupDays(db.bottles, db.diapers, now, 10);
   assert.deepEqual(g.groups.map((x) => x.label), ['Heute', 'Gestern', 'Fr, 18. Dez.']);
-  assert.deepEqual(g.groups.map((x) => [x.rows.length, x.diapers.length, x.bottles.length, x.ml]), [[1, 0, 2, 150], [0, 1, 1, 45], [0, 0, 1, 30]]);
-  assert.deepEqual(g.groups[0].bottles.map((b) => b.ml), [90, 60], 'neueste zuerst');
-  // ohne die Liste (alter Aufruf) geht es weiter wie bisher
-  const old = L.groupDays(db.entries, db.diapers, now, 10);
-  assert.deepEqual(old.groups.map((x) => [x.label, x.bottles.length, x.ml]), [['Heute', 0, 0], ['Gestern', 0, 0]]);
+  assert.deepEqual(g.groups.map((x) => [x.rows.length, x.diapers.length, x.ml]), [[2, 0, 150], [1, 1, 45], [1, 0, 30]]);
   // „Ältere Tage“ zählt auch Tage, an denen es nur Pre-Milch gab
-  assert.equal(L.groupDays(db.entries, db.diapers, now, 2, db.bottles).more, true);
-  assert.equal(L.groupDays(db.entries, db.diapers, now, 3, db.bottles).more, false);
-  // die große Anzeige oben bleibt beim Stillen
-  assert.equal(L.heroInfo(db, now).last.start, t('2026-12-21T08:00'));
+  assert.equal(L.groupDays(db.bottles, db.diapers, now, 2).more, true);
+  assert.equal(L.groupDays(db.bottles, db.diapers, now, 3).more, false);
 });
 test('Stand aufräumen: kaputte Pre-Milch-Einträge fallen heraus, der Rest bleibt', () => {
   const db = L.normalizeDb({ v: 3, entries: [], bottles: [null, 3, {}, { time: t('2026-12-19T10:00') }, { id: 'a', time: t('2026-12-19T10:00'), ml: 60 },
@@ -1110,31 +968,42 @@ test('Anleitung: zu jedem Schritt gibt es Text und Bild, Verweise auf andere Sch
   assert.deepEqual(A.PICS.filter((p) => !used.has(p)), [], 'kein Bild ohne Verwendung');
 });
 
-test('Auswertung: Im Schnitt zählen nur ganze Tage – keine Pause, kein Eintrag mit falschem Datum', () => {
+test('Auswertung: Zahlen je Tag', () => {
+  const now = t('2026-12-22T10:00:00'), db = L.emptyDb();
+  const [p1, p2, p3, p4] = [['2026-12-22T09:00', 90], ['2026-12-22T05:30', 70], ['2026-12-21T23:10', 60], ['2026-12-20T20:00', 50]].map(([s, ml]) => L.addBottle(db, { time: t(s), ml }).id);
+  const [w1, w2, w3] = [['2026-12-22T05:30', 'NS'], ['2026-12-21T12:00', 'N'], ['2026-12-21T08:00', 'S']].map(([s, kind]) => L.addDiaper(db, { time: t(s), kind }).id);
+  Alt.addEntry(db, { start: t('2026-12-10T08:00'), end: t('2026-12-10T08:20') });
+  const days = L.dayStats(db, now, 30);
+  assert.deepEqual(days.map((d) => d.label), ['Heute', 'Gestern', 'So, 20. Dez.'], 'frühere Stillzeiten machen die Liste nicht länger');
+  assert.deepEqual(days.map((d) => [d.bottles, d.ml, d.gap, d.diapers, d.wet, d.stool]), [[2, 160, 295, 1, 1, 1], [1, 60, null, 2, 1, 1], [1, 50, null, 0, 0, 0]]);
+  assert.deepEqual(days.map((d) => d.events.map((e) => e.id)), [[p1, ...[p2, w1].sort()], [p3, w2, w3], [p4]], 'alles der Reihe nach, das Neueste zuerst');
+  assert.deepEqual(days[0].events.map((e) => e.art).sort(), ['P', 'P', 'W']);
+  assert.equal(L.dayStats(db, now, 2).length, 2);
+  assert.deepEqual(L.dayStats(L.emptyDb(), now, 7).map((d) => [d.label, d.bottles, d.events.length, d.full]), [['Heute', 0, 0, false]]);
+});
+test('Auswertung: Im Schnitt zählen nur ganze Tage – keine Pause, kein Eintrag mit falschem Datum, kein Tag mit Stillen', () => {
   const now = t('2026-12-22T10:00:00');
-  const day = (d, n = 9) => Array.from({ length: n }, (_, i) => ({ id: d + i, start: t(`2026-12-${d}T0${i}:00:00`), end: t(`2026-12-${d}T0${i}:20:00`), side: '' }));
-  const book = (...days) => { const db = L.emptyDb(); db.entries = L.sortEntries(days.flat()); return db; };
-  const mean = (db, n) => { const m = L.dayMean(L.dayStats(db, now, n)); return m && [m.days, m.feeds]; };
+  const day = (d, n = 9) => Array.from({ length: n }, (_, i) => ({ id: d + i, time: t(`2026-12-${d}T0${i}:00:00`), ml: 50 }));
+  const book = (...days) => { const db = L.emptyDb(); db.bottles = L.sortBottles(days.flat()); return db; };
+  const mean = (db, n) => { const m = L.dayMean(L.dayStats(db, now, n)); return m && [m.days, m.bottles, m.ml]; };
   const week = ['16', '17', '18', '19', '20', '21', '22'].map((d) => day(d, d === '16' ? 2 : d === '22' ? 4 : 9));
   for (const n of [7, 14, 30]) {
-    assert.deepEqual(mean(book(...week), n), [5, 9], 'ohne den ersten Tag und ohne heute, ' + n);
-    assert.deepEqual(mean(book(...week, day('01', 1)), n), [5, 9], 'ein Probe-Eintrag vom 1.12. ändert nichts, ' + n);
+    assert.deepEqual(mean(book(...week), n), [5, 9, 450], 'ohne den ersten Tag und ohne heute, ' + n);
+    assert.deepEqual(mean(book(...week, day('01', 1)), n), [5, 9, 450], 'ein Probe-Eintrag vom 1.12. ändert nichts, ' + n);
   }
-  assert.deepEqual(mean(book(day('10', 3), day('11'), day('12', 2), ...week), 30), [6, 9], 'Pause: auch der letzte Tag davor und der erste danach nicht');
+  assert.deepEqual(mean(book(day('10', 3), day('11'), day('12', 2), ...week), 30), [6, 9, 450], 'Pause: auch der letzte Tag davor und der erste danach nicht');
   assert.equal(mean(book(day('01', 1), day('22', 3)), 30), null);
   assert.equal(mean(book(day('21', 3), day('22', 3)), 7), null, 'gestern angefangen');
-  assert.deepEqual(mean(book(day('20', 1), day('21'), []), 7), [1, 9], 'heute steht noch nichts da');
-  // Windeln und Pre-Milch zählen genauso als Eintrag
+  assert.deepEqual(mean(book(day('20', 1), day('21'), []), 7), [1, 9, 450], 'heute steht noch nichts da');
+  // Windeln zählen genauso als Eintrag
   const db = book(day('20', 1), day('22', 1));
   db.diapers = [{ id: 'w', time: t('2026-12-21T08:00:00'), kind: 'N' }];
   const m = L.dayMean(L.dayStats(db, now, 7));
-  assert.deepEqual([m.days, m.feeds, m.wet], [1, 0, 1]);
-});
-test('Nachtragen: sagt dazu, ob nur das Ende nicht passt', () => {
-  const now = t('2026-12-22T17:20:30'), B = (start, end) => L.buildTimes({ date: '2026-12-22', start, end, dateFixed: false }, null, now);
-  assert.deepEqual(B('09:30', '17:20'), { error: 'Das wären 7 Std 50 Min. Bitte die Zeiten prüfen.', needsEnd: true });
-  assert.deepEqual(B('23:50', '17:20'), { error: 'Das Ende liegt vor dem Beginn.', needsEnd: true });
-  assert.deepEqual(B('18:00', '17:20'), { error: 'Der Beginn liegt in der Zukunft. Stimmt das Datum?' });
+  assert.deepEqual([m.days, m.bottles, m.ml, m.wet], [1, 0, 0, 1]);
+  // Umstellung vom Stillen: Tage mit einer Stillzeit sagen über die Pre-Milch nichts und zählen nicht mit
+  const mix = book(day('16', 1), day('17', 1), day('18', 2), day('19', 3), day('20'), day('21'), day('22', 4));
+  for (const d of ['17', '18', '19']) Alt.addEntry(mix, { start: t(`2026-12-${d}T12:00`), end: t(`2026-12-${d}T12:20`) });
+  assert.deepEqual(mean(mix, 7), [2, 9, 450]);
 });
 
 console.log(`${passed} bestanden, ${failed} fehlgeschlagen`);

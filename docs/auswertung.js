@@ -1,11 +1,11 @@
-/* Stillen – Auswertungsseite. Zeigt nur an, ändert nie etwas.
+/* Baby-Tagebuch – Auswertungsseite. Zeigt nur an, ändert nie etwas.
    Mit Code (QR-Code „Nur ansehen“): holt die Einträge aus dem gemeinsamen Tagebuch.
    Ohne Code, aus der App heraus: zeigt, was auf diesem Handy steht. */
 (function () {
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich;
-  var BUILD = '1.3.9-0af00d40';   // setzt werkzeuge/version.mjs
+  var BUILD = '2.0.0-12aeaf40';   // setzt werkzeuge/version.mjs
   var RELOAD_KEY = 'stillen.neu-laden';
   var VIEW_KEY = 'stillen.ansehen.v1';
   var INSTEAD_KEY = 'stillen.ansehen.statt.v1';   // Code in der Adresse, für den ein neuerer eingetippt wurde
@@ -115,7 +115,7 @@
     busy = true;
     var span = want, asked = code;
     var d = new Date();
-    // ein Tag mehr als angezeigt: für den Abstand und für Stillzeiten über Mitternacht
+    // ein Tag mehr als angezeigt: für den Abstand
     var from = new Date(d.getFullYear(), d.getMonth(), d.getDate() - span - 1).getTime();
     G.read(env, asked, from).then(function (r) {
       var more = again || code !== asked;
@@ -165,14 +165,9 @@
 
   /* ---------- Anzeige ---------- */
 
-  function key(art) { return el('i', 'key ' + (art === 'S' ? 'feed' : art === 'P' ? 'pre' : 'dia')); }
+  function key(art) { return el('i', 'key ' + (art === 'P' ? 'pre' : 'dia')); }
 
-  function eventText(e) {
-    if (e.art === 'S') return 'Gestillt ' + L.durShort(L.minutesBetween(e.at, e.end)) + (e.x.side ? ' · ' + L.sideText(e.x.side, false) : '');
-    if (e.art === 'P') return 'Pre-Milch · ' + L.mlText(e.x.ml);
-    return 'Windel · ' + L.kindText(e.x.kind);
-  }
-  function eventTime(e) { return L.clock(e.at) + (e.art === 'S' ? ' – ' + L.clock(e.end) : ''); }
+  function eventText(e) { return e.art === 'P' ? 'Pre-Milch · ' + L.mlText(e.x.ml) : 'Windel · ' + L.kindText(e.x.kind); }
 
   function renderNow(now) {
     var box = clear($('now'));
@@ -186,19 +181,17 @@
       box.appendChild(r);
     }
     // Nach einem Tag nennt schon die große Zeile die Uhrzeit, dann hier nicht noch einmal
-    function clock(ts, then) { return L.minutesBetween(ts, now) < 24 * 60 ? L.clock(ts) + then : ''; }
-    var e = db.entries[0], p = db.bottles[0], w = db.diapers[0], run = db.running;
-    if (run && now - run.start < 12 * L.HOUR) row('S', 'Stillt gerade', 'seit ' + L.clock(run.start), run.side ? L.sideText(run.side, true) : '');
-    else row('S', 'Gestillt', e ? L.lastText(e.start, now) : 'noch nicht', e ? (clock(e.start, ' – ') || 'bis ') + L.clock(e.end) + (e.side ? ' · ' + L.sideText(e.side, true) : '') : '');
-    row('P', 'Pre-Milch', p ? L.lastText(p.time, now) : 'noch nicht', p ? clock(p.time, ' · ') + L.mlText(p.ml) : '');
-    row('W', 'Windel', w ? L.lastText(w.time, now) : 'noch nicht', w ? clock(w.time, ' · ') + L.kindText(w.kind) : '');
+    function clock(ts) { return L.minutesBetween(ts, now) < 24 * 60 ? L.clock(ts) + ' · ' : ''; }
+    var p = db.bottles[0], w = db.diapers[0];
+    row('P', 'Pre-Milch', p ? L.lastText(p.time, now) : 'noch nicht', p ? clock(p.time) + L.mlText(p.ml) : '');
+    row('W', 'Windel', w ? L.lastText(w.time, now) : 'noch nicht', w ? clock(w.time) + L.kindText(w.kind) : '');
   }
 
   function renderTiles(all) {
     var box = clear($('tiles')), t = all[0], y = all[1];
     function tile(art, label, value, unit, sub) {
       var n = el('div', 'tile'), l = el('div', 't-label'), v = el('div', 't-value', String(value));
-      if (art) l.appendChild(key(art));
+      l.appendChild(key(art));
       l.appendChild(document.createTextNode(label));
       if (unit) v.appendChild(el('small', '', unit));
       n.appendChild(l);
@@ -207,8 +200,8 @@
       box.appendChild(n);
       return n;
     }
-    tile('S', 'Gestillt', t.feeds, 'Mal', y ? 'gestern ' + y.feeds : '');
-    tile('P', 'Pre-Milch', t.ml, 'ml', y ? 'gestern ' + y.ml + ' ml' : (t.bottles ? times(t.bottles) : ''));
+    tile('P', 'Pre-Milch', t.ml, 'ml', y ? 'gestern ' + y.ml + ' ml' : '');
+    tile('P', 'Fläschchen', t.bottles, 'Mal', y ? 'gestern ' + y.bottles : '');
     var wet = tile('W', 'Nasse Windeln', t.wet, t.wet > WET_GOAL ? 'Stück' : 'von etwa ' + WET_GOAL, '');
     var m = el('div', 'meter');
     m.setAttribute('aria-hidden', 'true');
@@ -243,16 +236,9 @@
       row.type = 'button';
       row.setAttribute('data-key', d.key);
       row.setAttribute('aria-pressed', d.key === chosen ? 'true' : 'false');
-      row.setAttribute('aria-label', d.label + ': ' + times(d.feeds) + ' gestillt, ' + d.ml + ' Milliliter Pre-Milch, ' + wetText(d.wet) + ', ' + d.stool + ' Mal Stuhl');
+      row.setAttribute('aria-label', d.label + ': ' + times(d.bottles) + ' Pre-Milch, zusammen ' + d.ml + ' Milliliter, ' + wetText(d.wet) + ', ' + d.stool + ' Mal Stuhl');
       if (name[1]) label.appendChild(el('small', '', name[1]));
-      d.bars.forEach(function (b) {
-        var m = el('i', 'm feed');
-        m.style.left = pct(b.from);
-        m.style.width = pct(b.to - b.from);
-        lane.appendChild(m);
-      });
       d.events.forEach(function (e) {
-        if (e.art === 'S') return;
         var m = el('i', 'm ' + (e.art === 'P' ? 'pre' : 'dia'));
         m.style.left = pct(L.minuteOfDay(e.at));
         lane.appendChild(m);
@@ -273,7 +259,7 @@
     setText($('list-title'), d.label + ' im Einzelnen');
     var box = clear($('list'));
     if (!d.events.length) {
-      box.appendChild(el('p', 'empty', d.bars.length ? 'Das Stillen über Mitternacht zählt zum Tag davor.' : 'Für diesen Tag ist nichts eingetragen.'));
+      box.appendChild(el('p', 'empty', 'Für diesen Tag ist nichts eingetragen.'));
       return;
     }
     var who = {};
@@ -282,7 +268,7 @@
     d.events.forEach(function (e) {
       var r = el('div', 'ev');
       r.appendChild(key(e.art));
-      r.appendChild(el('span', 'e-time', eventTime(e)));
+      r.appendChild(el('span', 'e-time', L.clock(e.at)));
       r.appendChild(el('span', 'e-text', eventText(e)));
       r.appendChild(el('span', 'e-by', several && von[e.id] ? von[e.id] : ''));
       box.appendChild(r);
@@ -295,12 +281,12 @@
       var tr = el('tr'), th = el('th', '', i < 2 ? d.label : shortDay(d, i).join(' '));
       th.scope = 'row';
       tr.appendChild(th);
-      [d.feeds, d.gap === null ? '–' : hm(d.gap), d.ml || '–', d.wet, d.stool].forEach(function (v) { tr.appendChild(el('td', '', String(v))); });
+      [d.ml || '–', d.bottles || '–', d.gap === null ? '–' : hm(d.gap), d.wet, d.stool].forEach(function (v) { tr.appendChild(el('td', '', String(v))); });
       box.appendChild(tr);
     });
     var m = L.dayMean(all);
     $('mean').hidden = !m;
-    if (m) setText($('mean'), 'Im Schnitt pro Tag: ' + times(m.feeds) + ' gestillt, ' + (m.ml ? m.ml + ' ml Pre, ' : '') + wetText(m.wet) + '.');
+    if (m) setText($('mean'), 'Im Schnitt pro Tag: ' + (m.ml ? times(m.bottles) + ' Pre-Milch, zusammen ' + m.ml + ' ml, ' : '') + wetText(m.wet) + '.');
   }
 
   function render() {
@@ -353,17 +339,16 @@
     var lane = ev.target.closest && ev.target.closest('.d-row') ? ev.target.closest('.d-row').querySelector('.lane') : null;
     if (!lane || !db) { tip.hidden = true; return; }
     var k = lane.parentNode.getAttribute('data-key'), box = lane.getBoundingClientRect();
-    var min = (ev.clientX - box.left) / box.width * 1440, y = ev.clientY - box.top, art = y < 18 ? 'S' : y < 34 ? 'P' : 'W';
+    var min = (ev.clientX - box.left) / box.width * 1440, art = ev.clientY - box.top < box.height / 2 ? 'P' : 'W';
     var d = L.dayStats(db, Date.now(), days).filter(function (x) { return x.key === k; })[0];
     var best = null, dist = 30;   // höchstens 30 Minuten daneben
     if (d) d.events.forEach(function (e) {
       if (e.art !== art) return;
-      var a = L.minuteOfDay(e.at), b = e.art === 'S' && L.dateValue(e.end) === k ? L.minuteOfDay(e.end) : a;
-      var x = min < a ? a - min : min > b ? min - b : 0;
+      var x = Math.abs(L.minuteOfDay(e.at) - min);
       if (x < dist) { dist = x; best = e; }
     });
     if (!best) { tip.hidden = true; return; }
-    clear(tip).appendChild(el('b', '', eventTime(best)));
+    clear(tip).appendChild(el('b', '', L.clock(best.at)));
     tip.appendChild(document.createTextNode(eventText(best)));
     tip.hidden = false;
     tip.style.left = Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 8, ev.clientX + 12)) + 'px';
@@ -425,7 +410,7 @@
   document.documentElement.classList.toggle('in-app', inApp);
   code = inApp ? '' : currentCode();
   var here = storage ? L.load(storage).db : L.emptyDb();
-  var local = inApp || here.entries.length + here.diapers.length + here.bottles.length > 0 || !!here.running || (storage && !!G.load(storage));
+  var local = inApp || here.entries.length + here.diapers.length + here.bottles.length > 0 || (storage && !!G.load(storage));
   if (!code && !local) code = saved(VIEW_KEY);
   $('back').hidden = !!code || !local;
   if (!code && !local) ask(''); else load();

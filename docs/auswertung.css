@@ -1,14 +1,13 @@
-/* Stillen – Auswertungsseite. Grundfarben und Schrift kommen aus app.css. */
+/* Baby-Tagebuch – Auswertungsseite. Grundfarben und Schrift kommen aus app.css. */
 :root {
-  --fassung-auswertung: "1.3.9-0af00d40";
+  --fassung-auswertung: "2.0.0-12aeaf40";
   /* geprüft auf Unterscheidbarkeit, auch bei Farbenblindheit; Form und Zeile unterscheiden zusätzlich */
-  --feed: #b5533d;
   --pre: #257de0;
   --dia: #00a888;
   --grid: #efe8e3;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --feed: #cf6e55; --pre: #338ced; --dia: #00a888; --grid: #2b2524; }
+  :root { --pre: #338ced; --dia: #00a888; --grid: #2b2524; }
 }
 
 body.stats { -webkit-user-select: auto; user-select: auto; }
@@ -34,9 +33,8 @@ body.stats { -webkit-user-select: auto; user-select: auto; }
 .now dd small { display: block; font-size: 14px; font-weight: 400; color: var(--muted); }
 .now dd { text-align: right; }
 
-/* Kennzeichen: Balken = gestillt, Kreis = Pre-Milch, Raute = Windel */
+/* Kennzeichen: Kreis = Pre-Milch, Raute = Windel */
 .key { display: inline-block; flex: none; }
-.key.feed { width: 14px; height: 8px; border-radius: 3px; background: var(--feed); }
 .key.pre { width: 10px; height: 10px; border-radius: 50%; background: var(--pre); }
 .key.dia { width: 9px; height: 9px; border-radius: 2px; background: var(--dia); transform: rotate(45deg); }
 
@@ -66,26 +64,25 @@ body.stats { -webkit-user-select: auto; user-select: auto; }
 .ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 .ticks span:first-child { transform: none; }
 .ticks span:last-child { transform: translateX(-100%); }
-.d-row { align-items: center; width: 100%; min-height: 50px; border-radius: 10px; text-align: left; }
+.d-row { align-items: center; width: 100%; min-height: 44px; border-radius: 10px; text-align: left; }
 .d-row + .d-row { border-top: 1px solid var(--grid); }
 .d-row[aria-pressed="true"] { background: var(--accent-soft); }
 .d-name { padding-left: 6px; font-size: 13px; font-weight: 600; line-height: 1.2; }
 .d-name small { display: block; font-weight: 400; color: var(--muted); }
-/* drei Zeilen je Tag: gestillt, Pre-Milch, Windel – so verdeckt nichts etwas anderes */
-.lane { position: relative; height: 50px; margin-right: 4px; background-image: linear-gradient(to right, var(--grid) 1px, transparent 1px); background-size: 25% 100%; border-right: 1px solid var(--grid); }
+/* zwei Zeilen je Tag: Pre-Milch und Windel – so verdeckt nichts etwas anderes */
+.lane { position: relative; height: 44px; margin-right: 4px; background-image: linear-gradient(to right, var(--grid) 1px, transparent 1px); background-size: 25% 100%; border-right: 1px solid var(--grid); }
 .m { position: absolute; z-index: 1; }
-.m.feed { top: 4px; height: 12px; min-width: 4px; border-radius: 3px; background: var(--feed); }
-.m.pre { top: 20px; width: 11px; height: 11px; margin-left: -5.5px; border-radius: 50%; background: var(--pre); box-shadow: 0 0 0 2px var(--ring, var(--card)); z-index: 2; }
-.m.dia { top: 37px; width: 8px; height: 8px; margin-left: -4px; border-radius: 2px; background: var(--dia); transform: rotate(45deg); box-shadow: 0 0 0 1.5px var(--ring, var(--card)); }
+.m.pre { top: 8px; width: 11px; height: 11px; margin-left: -5.5px; border-radius: 50%; background: var(--pre); box-shadow: 0 0 0 2px var(--ring, var(--card)); z-index: 2; }
+.m.dia { top: 27px; width: 8px; height: 8px; margin-left: -4px; border-radius: 2px; background: var(--dia); transform: rotate(45deg); box-shadow: 0 0 0 1.5px var(--ring, var(--card)); }
 .d-row[aria-pressed="true"] { --ring: var(--accent-soft); }
-.m.now-line { top: 0; width: 2px; height: 50px; margin-left: -1px; background: repeating-linear-gradient(to bottom, var(--muted) 0 5px, transparent 5px 9px); z-index: 0; }
+.m.now-line { top: 0; width: 2px; height: 44px; margin-left: -1px; background: repeating-linear-gradient(to bottom, var(--muted) 0 5px, transparent 5px 9px); z-index: 0; }
 .hint-line { margin: 10px 4px 0; font-size: 13px; color: var(--muted); }
 
 /* Einzeln */
 .list { padding: 4px 0; }
 #list-title { scroll-margin-top: calc(env(safe-area-inset-top) + 16px); }
 .in-app #list-title { scroll-margin-top: 16px; }
-.ev { display: grid; grid-template-columns: 18px 106px minmax(0, 1fr); align-content: center; align-items: center; column-gap: 10px; min-height: 46px; padding: 6px 16px; font-size: 16px; }
+.ev { display: grid; grid-template-columns: 18px 46px minmax(0, 1fr); align-content: center; align-items: center; column-gap: 10px; min-height: 46px; padding: 6px 16px; font-size: 16px; }
 .ev + .ev { border-top: 1px solid var(--line); }
 .ev .key { justify-self: center; }
 .ev .e-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -117,7 +114,7 @@ tbody th { font-weight: 600; }
 
 @media (min-width: 620px) {
   .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .ev { grid-template-columns: 18px 106px minmax(0, 1fr) fit-content(180px); }
+  .ev { grid-template-columns: 18px 46px minmax(0, 1fr) fit-content(180px); }
   .ev .e-by { grid-column: 4; }
 }
 @media (max-width: 430px) {
@@ -127,7 +124,7 @@ tbody th { font-weight: 600; }
   thead th { font-size: 12px; }
 }
 @media (max-width: 374px) {
-  .ev { grid-template-columns: 16px 98px minmax(0, 1fr); column-gap: 8px; padding: 6px 12px; font-size: 15px; }
+  .ev { grid-template-columns: 16px 42px minmax(0, 1fr); column-gap: 8px; padding: 6px 12px; font-size: 15px; }
   th, td { padding-left: 2px; padding-right: 2px; font-size: 13px; }
   th:first-child, td:first-child { padding-left: 10px; }
   th:last-child, td:last-child { padding-right: 10px; }

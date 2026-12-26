@@ -5,10 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { openStore, createServer, loadSecret, restore, showCode, normCode } from '../server/server.mjs';
 
 for (const f of ['logic.js', 'abgleich.js']) vm.runInThisContext(fs.readFileSync(new URL('../docs/' + f, import.meta.url), 'utf8'), { filename: f });
 const L = globalThis.StillenLogic, G = globalThis.StillenAbgleich;
+// Stillzeiten und die Stilluhr trägt nur noch 1.3.9 ein. Solche Handys dürfen weiter mitmachen, deshalb kommt für sie der
+// echte Code von damals dran (Alt). Gespeichert und abgeglichen wird alles mit dem heutigen Code.
+vm.runInThisContext(execFileSync('git', ['-C', fileURLToPath(new URL('..', import.meta.url)), 'show', 'b327f9d:docs/logic.js'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }), { filename: 'logic-1.3.9.js' });
+const Alt = globalThis.StillenLogic;
+globalThis.StillenLogic = L;
+assert.match(Alt.BUILD, /^1\.3\.9-/);
 const MIN = 60000, HOUR = 60 * MIN;
 const t = (s) => new Date(s).getTime();
 
@@ -74,18 +82,18 @@ class Phone {
     L.save(this.s, next);
     return r;
   }
-  start() { return this.do((d) => L.startRunning(d, this.now())); }
+  start() { return this.do((d) => Alt.startRunning(d, this.now())); }
   // „Fertig“; liefert den Eintrag und das, was „Rückgängig“ täte
   stop() {
     let before = null;
-    const e = this.do((d) => { before = d.running; return L.stopRunning(d, this.now()); });
+    const e = this.do((d) => { before = d.running; return Alt.stopRunning(d, this.now()); });
     // „Rückgängig“ und Löschen gelten nur, solange der Eintrag noch so dasteht (wie unchanged() in app.js)
-    const mine = (d) => { const x = L.getEntry(d, e.id); return !!x && x.start === e.start && x.end === e.end && x.side === e.side; };
-    if (e) e.undo = () => this.do((d) => { if (d.running || !mine(d)) return false; L.deleteEntry(d, e.id); return L.restoreRunning(d, before); });
-    if (e) e.drop = () => this.do((d) => mine(d) && !!L.deleteEntry(d, e.id));
+    const mine = (d) => { const x = Alt.getEntry(d, e.id); return !!x && x.start === e.start && x.end === e.end && x.side === e.side; };
+    if (e) e.undo = () => this.do((d) => { if (d.running || !mine(d)) return false; Alt.deleteEntry(d, e.id); return Alt.restoreRunning(d, before); });
+    if (e) e.drop = () => this.do((d) => mine(d) && !!Alt.deleteEntry(d, e.id));
     return e;
   }
-  feed(start, end, side = 'L') { return this.do((d) => L.addEntry(d, { start: t(start), end: t(end), side })); }
+  feed(start, end, side = 'L') { return this.do((d) => Alt.addEntry(d, { start: t(start), end: t(end), side })); }
   diaper(time, kind = 'N') { return this.do((d) => L.addDiaper(d, { time: t(time), kind })); }
   bottle(time, ml = 60) { return this.do((d) => L.addBottle(d, { time: t(time), ml })); }
   view() { const d = this.db; return { e: d.entries, w: d.diapers, p: d.bottles, r: d.running }; }
@@ -155,7 +163,7 @@ await test('Vorhandene Einträge wandern beim Verbinden mit – das zweite Handy
   mama.feed('2026-12-20T08:00', '2026-12-20T08:20');
   mama.diaper('2026-12-20T09:00', 'NS');
   mama.bottle('2026-12-21T10:00', 90);
-  mama.do((d) => L.startRunning(d, clock.t));
+  mama.do((d) => Alt.startRunning(d, clock.t));
   const before = mama.view();
   assert.deepEqual(await mama.join(fam.code), { ok: true, changed: false, error: '' });
   assert.equal(G.load(mama.s).ansehen, fam.read, 'der Code für die Auswertung kommt mit');
@@ -167,6 +175,37 @@ await test('Vorhandene Einträge wandern beim Verbinden mit – das zweite Handy
   const n = mama.net.calls;
   await mama.sync();
   assert.equal(mama.net.calls, n + 1, 'eine Anfrage, eine Runde');
+});
+
+await test('1.3.9 und 2.0 in einer Familie: Stillzeiten und Uhr bleiben überall stehen, auch wenn 2.0 sie nur noch aufbewahrt', async () => {
+  const { fam, store, phones: [alt, neu], clock } = setup('Oma', 'Mama');
+  // Das alte Handy führt sein eigenes Tagebuch, das neue auch – beide verbinden sich
+  alt.feed('2026-12-20T08:00', '2026-12-20T08:20'); alt.bottle('2026-12-20T10:00', 40);
+  neu.feed('2026-12-19T08:00', '2026-12-19T08:20', 'R'); neu.bottle('2026-12-21T09:00', 80); neu.diaper('2026-12-21T09:10');
+  await neu.join(fam.code); await alt.join(fam.code); await neu.sync();
+  same(alt, neu);
+  assert.deepEqual([neu.view().e.length, neu.view().p.length, neu.view().w.length], [2, 2, 1]);
+  // Das alte startet die Uhr; das neue trägt derweil ohne Netz ein, ändert und löscht
+  alt.start(); await alt.sync();
+  const run = alt.view().r;
+  neu.net.mode = 'aus';
+  clock.t += 5 * MIN;
+  const p = neu.bottle('2026-12-21T11:50', 90);
+  neu.do((d) => L.updateBottle(d, p.id, { time: p.time, ml: 95 }));
+  neu.do((d) => L.deleteDiaper(d, d.diapers[0].id));
+  await neu.sync();
+  neu.net.mode = 'an';
+  await neu.sync(); await alt.sync();
+  same(alt, neu);
+  assert.deepEqual(neu.view().r, run, 'die Uhr des alten Handys läuft weiter');
+  clock.t += 10 * MIN;
+  const e = alt.stop(); await alt.sync(); await neu.sync();
+  assert.deepEqual([neu.view().r, neu.view().e.length, neu.view().e[0].id], [null, 3, e.id], 'die Stillzeit liegt auch auf dem neuen');
+  // Das neue verliert seinen Speicher und holt alles zurück, auch die Stillzeiten
+  neu.s.removeItem(L.KEY); neu.s.removeItem(L.KEY_PREV);
+  await neu.sync();
+  same(alt, neu);
+  assert.deepEqual([neu.view().e.length, neu.view().p.length, neu.view().w.length, store.since(fam.nr, 0).eintraege.filter((x) => x.art === 'S').length], [3, 3, 0, 3]);
 });
 
 await test('Eintragen, ändern, löschen und zurücknehmen kommt überall an', async () => {
@@ -233,17 +272,17 @@ await test('Antwort geht unterwegs verloren: nichts doppelt, nichts weg', async 
 await test('Laufende Uhr: Oma sieht sie, beide tippen auf „Fertig“ – ein Eintrag', async () => {
   const { fam, clock, phones: [a, b] } = setup('Mama', 'Oma');
   await a.join(fam.code); await b.join(fam.code);
-  a.do((d) => L.startRunning(d, clock.t));
+  a.do((d) => Alt.startRunning(d, clock.t));
   await a.sync(); await b.sync();
   assert.equal(b.db.running.start, a.db.running.start);
   clock.t += 5 * MIN;
-  a.do((d) => L.toggleRunningSide(d, 'R'));
+  a.do((d) => Alt.toggleRunningSide(d, 'R'));
   await a.sync(); await b.sync();
   assert.equal(b.db.running.side, 'R');
   clock.t += 10 * MIN;
-  a.do((d) => L.stopRunning(d, clock.t));
+  a.do((d) => Alt.stopRunning(d, clock.t));
   clock.t += 2000;
-  b.do((d) => L.stopRunning(d, clock.t));     // noch nicht abgeglichen
+  b.do((d) => Alt.stopRunning(d, clock.t));     // noch nicht abgeglichen
   await a.sync(); await b.sync(); await a.sync();
   same(a, b);
   assert.equal(a.db.running, null);
@@ -252,12 +291,12 @@ await test('Laufende Uhr: Oma sieht sie, beide tippen auf „Fertig“ – ein E
   // Rückgängig nach „Fertig“: Uhr läuft bei beiden weiter
   const e = a.db.entries[0];
   clock.t += 1000;
-  a.do((d) => { L.deleteEntry(d, e.id); return L.restoreRunning(d, { start: e.start, side: e.side }); });
+  a.do((d) => { Alt.deleteEntry(d, e.id); return Alt.restoreRunning(d, { start: e.start, side: e.side }); });
   await a.sync(); await b.sync();
   same(a, b);
   assert.deepEqual([b.db.entries.length, b.db.running.start], [0, e.start]);
   clock.t += MIN;
-  a.do((d) => L.stopRunning(d, clock.t));
+  a.do((d) => Alt.stopRunning(d, clock.t));
   await a.sync(); await b.sync();
   same(a, b);
   assert.equal(b.db.entries.length, 1);
@@ -541,8 +580,8 @@ await test('Antwort verloren, danach „Rückgängig“: gilt überall, was auf 
     // „Verwerfen“
     a.start(); await a.sync(); await b.sync(); clock.t += MIN;
     const run2 = a.db.running;
-    a.do((d) => L.discardRunning(d));
-    await lose(net, clock, a, () => a.do((d) => L.restoreRunning(d, run2)));
+    a.do((d) => Alt.discardRunning(d));
+    await lose(net, clock, a, () => a.do((d) => Alt.restoreRunning(d, run2)));
     await a.sync(); await b.sync(); same(a, b);
     assert.deepEqual(b.db.running, run2, '„Verwerfen“ zurückgenommen: die Uhr läuft weiter');
   }
@@ -551,9 +590,9 @@ await test('Antwort verloren, danach „Rückgängig“: gilt überall, was auf 
 await test('Uhr: Verbinden mitten im Stillen; eine fremde, längst beendete Uhr beendet die eigene nicht', async () => {
   // Papa hat das Tagebuch schon ausprobiert, Mama verbindet sich beim Stillen
   const { fam, clock, phones: [mama, papa] } = setup('Mama', 'Papa');
-  await papa.join(fam.code); papa.start(); await papa.sync(); clock.t += MIN; papa.do((d) => L.discardRunning(d)); await papa.sync();
+  await papa.join(fam.code); papa.start(); await papa.sync(); clock.t += MIN; papa.do((d) => Alt.discardRunning(d)); await papa.sync();
   clock.t += 3 * HOUR;
-  mama.start(); mama.do((d) => L.toggleRunningSide(d, 'L')); clock.t += 12 * MIN;
+  mama.start(); mama.do((d) => Alt.toggleRunningSide(d, 'L')); clock.t += 12 * MIN;
   const run = mama.db.running;
   await mama.join(fam.code); await papa.sync();
   assert.deepEqual([mama.db.running, papa.db.running], [run, run]);
@@ -561,7 +600,7 @@ await test('Uhr: Verbinden mitten im Stillen; eine fremde, längst beendete Uhr 
   clock.t += 5 * MIN; mama.stop(); await mama.sync(); await papa.sync();
   clock.t += 3 * HOUR;
   mama.start(); const own = mama.db.running;
-  clock.t += MIN; papa.start(); await papa.sync(); clock.t += MIN; papa.do((d) => L.discardRunning(d)); await papa.sync();
+  clock.t += MIN; papa.start(); await papa.sync(); clock.t += MIN; papa.do((d) => Alt.discardRunning(d)); await papa.sync();
   await mama.sync(); await papa.sync();
   assert.deepEqual([mama.db.running, papa.db.running], [own, own]);
 });
@@ -572,7 +611,7 @@ await test('Uhr: Wer nicht weiß, dass schon jemand „Fertig“ getippt hat, ä
   a.start(); for (const p of [a, b, c]) await p.sync();
   clock.t += 20 * MIN; const e = a.stop(); delete e.undo; delete e.drop; await a.sync();
   // Papa wechselt bei der alten Uhr die Seite, Oma tippt Stunden später „Fertig“
-  clock.t += 10000; b.do((d) => L.toggleRunningSide(d, 'R')); await b.sync();
+  clock.t += 10000; b.do((d) => Alt.toggleRunningSide(d, 'R')); await b.sync();
   clock.t += 100 * MIN; assert.ok(c.stop()); await c.sync();
   for (const p of [a, b, c]) await p.sync();
   for (const p of [a, b, c]) assert.deepEqual([p.db.running, p.db.entries], [null, [e]], p.name);
@@ -589,14 +628,14 @@ await test('Uhr: Beginn korrigiert, dann stoppen beide – ein Eintrag mit dem r
   await a.join(fam.code); await b.join(fam.code);
   a.start(); await a.sync(); await b.sync();
   clock.t += 20 * MIN;
-  a.do((d) => L.moveRunning(d, d.running.start - 5 * MIN));
+  a.do((d) => Alt.moveRunning(d, d.running.start - 5 * MIN));
   const start = a.db.running.start;
   const e = a.stop(); await a.sync();
   clock.t += 10000; b.stop(); await b.sync(); await a.sync();
   same(a, b);
   assert.deepEqual(a.db.entries.map((x) => [x.id, x.start, x.end]), [[e.id, start, e.end]]);
   // zurücknehmen und noch einmal korrigieren: bleibt dieselbe Uhr
-  e.undo(); a.do((d) => L.moveRunning(d, start - MIN)); await a.sync(); await b.sync(); same(a, b);
+  e.undo(); a.do((d) => Alt.moveRunning(d, start - MIN)); await a.sync(); await b.sync(); same(a, b);
   assert.deepEqual([b.db.entries.length, b.db.running.start, 'uhr-' + L.runId(b.db.running)], [0, start - MIN, e.id]);
   clock.t += MIN; b.stop(); await b.sync(); await a.sync(); same(a, b);
   assert.deepEqual(a.db.entries.map((x) => x.id), [e.id]);
@@ -741,13 +780,13 @@ await test('Speicher voll beim Löschen: dann wird gar nichts geändert, statt s
   for (const key of [G.KEY, L.KEY]) {
     a.s.fail = key;
     assert.throws(() => a.do((d) => L.deleteBottle(d, x.id)));
-    assert.throws(() => a.do((d) => L.stopRunning(d, a.now())));
+    assert.throws(() => a.do((d) => Alt.stopRunning(d, a.now())));
     a.s.fail = '';
     assert.deepEqual(a.view(), was, 'auf dem Handy unverändert');
     await a.sync(); await b.sync(); same(a, b);
     assert.deepEqual(b.view(), was, 'bei den anderen auch');
   }
-  a.do((d) => L.deleteBottle(d, x.id)); a.do((d) => L.stopRunning(d, a.now())); await a.sync(); await b.sync(); same(a, b);
+  a.do((d) => L.deleteBottle(d, x.id)); a.do((d) => Alt.stopRunning(d, a.now())); await a.sync(); await b.sync(); same(a, b);
   assert.deepEqual([b.db.bottles.length, b.db.running, b.db.entries.length], [0, null, 1]);
 });
 
@@ -784,10 +823,10 @@ await test('Uhr: Veraltetes „Fertig“, dann gelöscht, zurückgenommen oder v
   const ways = {
     'löschen': (p) => p.stop().drop(),
     'zurücknehmen': (p, wait) => { const e = p.stop(); wait(3000); e.undo(); },
-    'zurücknehmen und verwerfen': (p, wait) => { const e = p.stop(); wait(3000); e.undo(); wait(5000); p.do((d) => !!L.discardRunning(d)); },
+    'zurücknehmen und verwerfen': (p, wait) => { const e = p.stop(); wait(3000); e.undo(); wait(5000); p.do((d) => !!Alt.discardRunning(d)); },
     'zurücknehmen und noch einmal beenden': (p, wait) => { const e = p.stop(); wait(3000); e.undo(); wait(MIN); p.stop(); },
-    'verwerfen': (p) => p.do((d) => !!L.discardRunning(d)),
-    'verwerfen und zurücknehmen': (p, wait) => { const r = p.db.running; p.do((d) => !!L.discardRunning(d)); wait(3000); p.do((d) => L.restoreRunning(d, r)); }
+    'verwerfen': (p) => p.do((d) => !!Alt.discardRunning(d)),
+    'verwerfen und zurücknehmen': (p, wait) => { const r = p.db.running; p.do((d) => !!Alt.discardRunning(d)); wait(3000); p.do((d) => Alt.restoreRunning(d, r)); }
   };
   for (const [way, clear] of Object.entries(ways)) for (const later of [5 * MIN, 4 * HOUR]) for (const net of ['ohne Netz', 'Antwort unterwegs', 'Antwort verloren']) {
     const what = [way, later / MIN + ' Minuten', net].join(', ');
@@ -804,7 +843,7 @@ await test('Uhr: Veraltetes „Fertig“, dann gelöscht, zurückgenommen oder v
     for (const p of [a, b, c]) assert.deepEqual([p.db.entries, p.db.running], [[e], null], what + ', ' + p.name);
     for (const p of [a, b, c]) { const st = G.load(p.s); assert.deepEqual([st.zeit, st.weg, st.uhr], [{}, {}, {}], what + ': nichts offen'); }
     // Wer den Eintrag gesehen hat, darf ihn natürlich löschen
-    b.do((d) => !!L.deleteEntry(d, e.id)); for (const p of [b, a, c]) { await p.sync(); assert.equal(p.db.entries.length, 0, what); }
+    b.do((d) => !!Alt.deleteEntry(d, e.id)); for (const p of [b, a, c]) { await p.sync(); assert.equal(p.db.entries.length, 0, what); }
   }
 });
 
@@ -814,7 +853,7 @@ await test('Uhr: „Fertig“ nach fremdem „Verwerfen“ ergibt einen Eintrag 
     for (const p of [a, b, c]) await p.join(fam.code);
     a.start(); for (const p of [a, b, c]) await p.sync();
     if (undone) { clock.t += MIN; const e = a.stop(); await a.sync(); await c.sync(); clock.t += 3000; assert.ok(e.undo()); await a.sync(); await c.sync(); }
-    clock.t += 10 * MIN; assert.ok(c.do((d) => !!L.discardRunning(d))); await c.sync(); await a.sync();
+    clock.t += 10 * MIN; assert.ok(c.do((d) => !!Alt.discardRunning(d))); await c.sync(); await a.sync();
     clock.t += 10 * MIN; const e = b.stop(); delete e.undo; delete e.drop;   // ohne Netz, weiß von nichts
     for (const p of [b, a, c, b]) await p.sync();
     for (const p of [a, b, c]) assert.deepEqual([p.db.entries, p.db.running], [[e], null], p.name + (undone ? ', mit Vorgeschichte' : ''));
@@ -839,12 +878,12 @@ await test('Uhr: „Fertig“ und gelöscht, während jemand ohne Netz weitersti
   clock.t += MIN; early2.drop(); await b.sync(); assert.deepEqual(b.view().e.map((x) => x.id), [e.id]);
   clock.t += MIN; await all();
   for (const p of [a, b, c]) assert.deepEqual(p.view().e.map((x) => [x.id, x.start, x.end]), [[e2.id, from2, from2 + 18 * MIN], [e.id, from, from + 25 * MIN]], p.name);
-  clock.t += MIN; a.do((d) => !!L.deleteEntry(d, e2.id)); await all();
+  clock.t += MIN; a.do((d) => !!Alt.deleteEntry(d, e2.id)); await all();
   // Diesmal ist Mamas „Fertig“ angekommen, nur die Antwort ging verloren. Papa sieht den Eintrag und löscht ihn: weg ist weg
   clock.t += HOUR; a.start(); for (const p of [a, b, c]) await p.sync();
   clock.t += 20 * MIN; const f = a.stop(); net.lost = () => true; await a.sync(); net.lost = null;
   await b.sync(); assert.ok(b.view().e.some((x) => x.id === f.id), 'Papa sieht ihn');
-  clock.t += MIN; b.do((d) => !!L.deleteEntry(d, f.id)); await all();
+  clock.t += MIN; b.do((d) => !!Alt.deleteEntry(d, f.id)); await all();
   for (const p of [a, b, c]) assert.deepEqual(p.view().e.map((x) => x.id), [e.id], p.name);
 });
 
@@ -854,10 +893,10 @@ await test('Uhr: Ohne Netz gelöscht bleibt gelöscht, auch wenn ein anderer den
     await a.join(fam.code); await b.join(fam.code);
     a.start(); clock.t += 20 * MIN; const e = a.stop(); delete e.undo; delete e.drop;
     for (const p of [a, b, a]) await p.sync();
-    clock.t += 5 * MIN; a.do((d) => !!L.deleteEntry(d, e.id)); await a.sync();
-    clock.t += 3000; a.do((d) => !!L.addEntry(d, e)); await a.sync();
-    if (change) { clock.t += MIN; a.do((d) => !!L.updateEntry(d, e.id, { ...e, side: 'R' })); await a.sync(); }
-    clock.t += MIN; b.do((d) => !!L.deleteEntry(d, e.id));   // die ganze Zeit ohne Netz
+    clock.t += 5 * MIN; a.do((d) => !!Alt.deleteEntry(d, e.id)); await a.sync();
+    clock.t += 3000; a.do((d) => !!Alt.addEntry(d, e)); await a.sync();
+    if (change) { clock.t += MIN; a.do((d) => !!Alt.updateEntry(d, e.id, { ...e, side: 'R' })); await a.sync(); }
+    clock.t += MIN; b.do((d) => !!Alt.deleteEntry(d, e.id));   // die ganze Zeit ohne Netz
     for (const p of [b, a, b]) await p.sync();
     for (const p of [a, b]) assert.deepEqual(p.db.entries, change ? [{ ...e, side: 'R' }] : [], p.name + (change ? ': geändert, das hat Papa nie gesehen' : ''));
   }
@@ -892,38 +931,38 @@ await test('Ohne Netz gelöscht und gleich zurückgeholt: überschreibt nicht, w
   const { fam, clock, net, phones: [a, b] } = setup('Mama', 'Papa');
   await a.join(fam.code); await b.join(fam.code);
   a.feed('2026-12-21T09:00:00', '2026-12-21T09:20:00'); await a.sync(); await b.sync();
-  const [e] = b.db.entries, back = (p, x) => { p.do((d) => !!L.deleteEntry(d, x.id)); clock.t += 3000; p.do((d) => !!L.addEntry(d, x)); };
-  clock.t += MIN; a.do((d) => !!L.updateEntry(d, e.id, { ...e, end: e.end + 5 * MIN })); await a.sync();
+  const [e] = b.db.entries, back = (p, x) => { p.do((d) => !!Alt.deleteEntry(d, x.id)); clock.t += 3000; p.do((d) => !!Alt.addEntry(d, x)); };
+  clock.t += MIN; a.do((d) => !!Alt.updateEntry(d, e.id, { ...e, end: e.end + 5 * MIN })); await a.sync();
   clock.t += MIN; back(b, e);
   for (const p of [b, a, b]) await p.sync();
   for (const p of [a, b]) assert.equal(p.db.entries[0].end, e.end + 5 * MIN, 'Mamas Änderung gilt: ' + p.name);
   assert.deepEqual([G.load(b.s).zeit, G.load(b.s).weg], [{}, {}], 'nichts mehr offen');
   // Wirklich geändert: Das Spätere gilt weiterhin
-  clock.t += MIN; a.do((d) => !!L.updateEntry(d, e.id, { ...e, side: 'R' })); await a.sync();
-  clock.t += MIN; b.do((d) => !!L.updateEntry(d, e.id, { ...e, side: 'LR' }));
+  clock.t += MIN; a.do((d) => !!Alt.updateEntry(d, e.id, { ...e, side: 'R' })); await a.sync();
+  clock.t += MIN; b.do((d) => !!Alt.updateEntry(d, e.id, { ...e, side: 'LR' }));
   for (const p of [b, a, b]) await p.sync();
   for (const p of [a, b]) assert.equal(p.db.entries[0].side, 'LR', p.name);
   // Mama ändert etwas, während Papa gerade gelöscht hat und gleich „Rückgängig“ tippt: Ihre Änderung bleibt
   const y = b.db.entries[0];
-  clock.t += MIN; b.do((d) => !!L.deleteEntry(d, y.id)); await b.sync();
-  clock.t += 1000; a.do((d) => !!L.updateEntry(d, y.id, { ...y, side: 'L' })); await a.sync();
-  clock.t += 1000; b.do((d) => !!L.addEntry(d, y));
+  clock.t += MIN; b.do((d) => !!Alt.deleteEntry(d, y.id)); await b.sync();
+  clock.t += 1000; a.do((d) => !!Alt.updateEntry(d, y.id, { ...y, side: 'L' })); await a.sync();
+  clock.t += 1000; b.do((d) => !!Alt.addEntry(d, y));
   for (const p of [b, a, b]) await p.sync();
   for (const p of [a, b]) assert.equal(p.db.entries[0].side, 'L', p.name);
   // Beide löschen, nur Papa holt es zurück: Es ist wieder da, ob er dazwischen Netz hatte oder nicht
   const z = b.db.entries[0];
   for (const online of [true, false]) {
-    clock.t += MIN; b.do((d) => !!L.deleteEntry(d, z.id)); if (online) await b.sync();
-    clock.t += 1000; a.do((d) => !!L.deleteEntry(d, z.id)); await a.sync();
-    clock.t += 1000; b.do((d) => !!L.addEntry(d, z));
+    clock.t += MIN; b.do((d) => !!Alt.deleteEntry(d, z.id)); if (online) await b.sync();
+    clock.t += 1000; a.do((d) => !!Alt.deleteEntry(d, z.id)); await a.sync();
+    clock.t += 1000; b.do((d) => !!Alt.addEntry(d, z));
     for (const p of [b, a, b]) await p.sync();
     for (const p of [a, b]) assert.deepEqual(p.db.entries, [z], p.name + (online ? '' : ', ohne Netz'));
   }
   // Das Löschen kam an, nur die Antwort ging verloren: „Rückgängig“ holt den Eintrag trotzdem zurück
   const x = b.db.entries[0];
-  clock.t += MIN; b.do((d) => !!L.deleteEntry(d, x.id)); net.lost = () => true; await b.sync(); net.lost = null;
+  clock.t += MIN; b.do((d) => !!Alt.deleteEntry(d, x.id)); net.lost = () => true; await b.sync(); net.lost = null;
   await a.sync(); assert.equal(a.db.entries.length, 0);
-  clock.t += 3000; b.do((d) => !!L.addEntry(d, x));
+  clock.t += 3000; b.do((d) => !!Alt.addEntry(d, x));
   for (const p of [b, a, b]) await p.sync();
   for (const p of [a, b]) assert.deepEqual(p.db.entries, [x], p.name);
 });
@@ -933,9 +972,9 @@ await test('Uhr: Wer zuerst „Fertig“ getippt hat, gilt – auch wenn das ohn
   // bis Papa sie Stunden später beendet. Danach geht Mamas Handy wieder an.
   const ways = {
     'lässt es so': () => {},
-    'berichtigt das Ende': (p, e) => p.do((d) => !!L.updateEntry(d, e.id, { start: e.start, end: e.start + 30 * MIN, side: 'R' })),
+    'berichtigt das Ende': (p, e) => p.do((d) => !!Alt.updateEntry(d, e.id, { start: e.start, end: e.start + 30 * MIN, side: 'R' })),
     'löscht': (p, e) => e.drop(),
-    'nimmt zurück und verwirft': (p, e) => { e.undo(); p.do((d) => !!L.discardRunning(d)); },
+    'nimmt zurück und verwirft': (p, e) => { e.undo(); p.do((d) => !!Alt.discardRunning(d)); },
     'verwirft gleich': null
   };
   for (const [way, then] of Object.entries(ways)) for (const late of [false, true]) for (const edited of [false, true]) {
@@ -944,18 +983,18 @@ await test('Uhr: Wer zuerst „Fertig“ getippt hat, gilt – auch wenn das ohn
     for (const p of [a, b, c]) await p.join(fam.code);
     a.start(); for (const p of [a, b, c]) await p.sync();
     clock.t += 20 * MIN; let e = a.stop(); delete e.undo; delete e.drop;
-    if (edited) { clock.t += MIN; a.do((d) => !!L.updateEntry(d, e.id, { start: e.start, end: e.end, side: 'L' })); e = a.db.entries[0]; }
+    if (edited) { clock.t += MIN; a.do((d) => !!Alt.updateEntry(d, e.id, { start: e.start, end: e.end, side: 'L' })); e = a.db.entries[0]; }
     clock.t += 4 * HOUR;
-    if (then) { const x = b.stop(); await b.sync(); clock.t += 3000; then(b, x); } else b.do((d) => !!L.discardRunning(d));
+    if (then) { const x = b.stop(); await b.sync(); clock.t += 3000; then(b, x); } else b.do((d) => !!Alt.discardRunning(d));
     clock.t += MIN;
     if (!late) { await b.sync(); await c.sync(); }
     for (const p of [a, b, c, a]) await p.sync();
     for (const p of [a, b, c]) assert.deepEqual([p.db.entries, p.db.running], [[e], null], what + ': ' + p.name);
     for (const p of [a, b, c]) { const st = G.load(p.s); assert.deepEqual([st.zeit, st.weg, st.uhr], [{}, {}, {}], what + ': nichts offen'); }
     // Danach ist es ein ganz normaler Eintrag: ändern und löschen geht von jedem Handy
-    b.do((d) => !!L.updateEntry(d, e.id, { start: e.start, end: e.end - MIN, side: 'LR' })); for (const p of [b, a, c]) await p.sync();
+    b.do((d) => !!Alt.updateEntry(d, e.id, { start: e.start, end: e.end - MIN, side: 'LR' })); for (const p of [b, a, c]) await p.sync();
     for (const p of [a, c]) assert.equal(p.db.entries[0].side, 'LR', what);
-    c.do((d) => !!L.deleteEntry(d, e.id)); for (const p of [c, a, b]) { await p.sync(); assert.equal(p.db.entries.length, 0, what); }
+    c.do((d) => !!Alt.deleteEntry(d, e.id)); for (const p of [c, a, b]) { await p.sync(); assert.equal(p.db.entries.length, 0, what); }
   }
 });
 
@@ -980,10 +1019,10 @@ await test('Zufall: eine Uhr, mehrere tippen ohne Netz auf „Fertig“ und räu
       if (rnd() < 0.5) await p.sync();
       clock.t += 3000;
       if (way === 'löschen') e.drop();
-      if (way === 'zurück') { e.undo(); clock.t += 2000; if (p.db.running) p.do((d) => !!L.discardRunning(d)); }
-      if (way === 'ändern' && L.getEntry(p.db, id) && L.getEntry(p.db, id).end === e.end) p.do((d) => !!L.updateEntry(d, id, { start: e.start, end: e.end, side: 'R' }));
+      if (way === 'zurück') { e.undo(); clock.t += 2000; if (p.db.running) p.do((d) => !!Alt.discardRunning(d)); }
+      if (way === 'ändern' && Alt.getEntry(p.db, id) && Alt.getEntry(p.db, id).end === e.end) p.do((d) => !!Alt.updateEntry(d, id, { start: e.start, end: e.end, side: 'R' }));
       log.push(way);
-      if (!first) first = { p, e: L.getEntry(p.db, id) };
+      if (!first) first = { p, e: Alt.getEntry(p.db, id) };
     }
     net.mode = 'an'; net.lost = null; clock.t += 1000;
     for (let k = 0; k < 3; k++) for (const p of [...phones].sort(() => rnd() - 0.5)) await p.sync();
@@ -1002,7 +1041,7 @@ await test('Uhr: Fremden Eintrag gelöscht, danach Sicherung des Servers zurück
     a.start(); await a.sync(); clock.t += 20 * MIN; const e = a.stop(); await a.sync(); await b.sync();
     assert.equal(b.db.entries.length, 1);
     const saved = store.backup(path.join(dir, 'sicherung'));
-    clock.t += MIN; b.do((d) => !!L.deleteEntry(d, e.id)); await b.sync(); await a.sync();
+    clock.t += MIN; b.do((d) => !!Alt.deleteEntry(d, e.id)); await b.sync(); await a.sync();
     assert.deepEqual([a.db.entries.length, b.db.entries.length], [0, 0]);
     store.close();
     fs.copyFileSync(path.join(dir, 'sicherung', saved), path.join(dir, 'b.sqlite'));
@@ -1028,7 +1067,7 @@ await test('Uhr: Papa startet aus Versehen und verwirft – Mamas Stillen läuft
     await b.sync(); await a.sync(); clock.t += MIN;
     if (seen) await b.sync();                          // weiß Papa schon, dass Mama auch stillt?
     const he = L.runId(b.db.running);
-    if (he === his) { b.do((d) => L.discardRunning(d)); await b.sync(); } else { b.stop(); await b.sync(); }   // sieht er Mamas Uhr, verwirft er nicht
+    if (he === his) { b.do((d) => Alt.discardRunning(d)); await b.sync(); } else { b.stop(); await b.sync(); }   // sieht er Mamas Uhr, verwirft er nicht
     await a.sync(); await b.sync(); await a.sync();
     clock.t += 10 * MIN; if (a.db.running) a.stop(); await a.sync(); await b.sync();
     const hit = a.db.entries.some((x) => x.id === 'uhr-' + mine || (x.start <= start + 1000 && x.end >= start));
@@ -1054,7 +1093,7 @@ await test('Uhr: Beginn und Seite auf zwei Handys geändert ergänzen sich; frü
     await a.join(fam.code); await b.join(fam.code); a.start(); await a.sync(); await b.sync();
     const start = a.db.running.start;
     clock.t += 5 * MIN;
-    const acts = [() => a.do((d) => L.moveRunning(d, start - 20 * MIN)), () => b.do((d) => L.toggleRunningSide(d, 'L'))];
+    const acts = [() => a.do((d) => Alt.moveRunning(d, start - 20 * MIN)), () => b.do((d) => Alt.toggleRunningSide(d, 'L'))];
     acts[first](); clock.t += 5000; acts[1 - first]();
     await phones[first].sync(); await phones[1 - first].sync(); await a.sync(); await b.sync(); same(a, b);
     assert.deepEqual([a.db.running.start, a.db.running.side], [start - 20 * MIN, 'L']);
@@ -1082,11 +1121,11 @@ await test('Uhr: gemeinsames Stillen beendet und der Eintrag gelöscht – die z
   await a.join(fam.code); await b.join(fam.code);
   a.start(); clock.t += 3 * MIN; b.start(); await a.sync(); await b.sync();
   assert.equal(L.runId(b.db.running), L.runId(a.db.running), 'Papa übernimmt Mamas Uhr');
-  clock.t += 10 * MIN; const e = a.stop(); await a.sync(); clock.t += MIN; a.do((d) => L.deleteEntry(d, e.id)); await a.sync();
+  clock.t += 10 * MIN; const e = a.stop(); await a.sync(); clock.t += MIN; a.do((d) => Alt.deleteEntry(d, e.id)); await a.sync();
   clock.t += 3 * HOUR; await b.sync(); await a.sync(); same(a, b);
   assert.deepEqual([b.db.running, b.db.entries.length], [null, 0]);
   // beendet Papa die übernommene Uhr selbst, ist auch seine eigene erledigt
-  a.start(); clock.t += 3 * MIN; b.start(); await a.sync(); await b.sync(); clock.t += 5 * MIN; b.do((d) => L.discardRunning(d)); await b.sync(); await a.sync(); await b.sync(); same(a, b);
+  a.start(); clock.t += 3 * MIN; b.start(); await a.sync(); await b.sync(); clock.t += 5 * MIN; b.do((d) => Alt.discardRunning(d)); await b.sync(); await a.sync(); await b.sync(); same(a, b);
   assert.equal(b.db.running, null);
 });
 
@@ -1096,8 +1135,8 @@ await test('Notiz ohne Änderung (Absturz oder voller Speicher genau dazwischen)
   clock.t += MIN; b.do((d) => L.updateBottle(d, x.id, { time: x.time, ml: 90 })); await b.sync();
   const half = (fn) => { a.s.fail = L.KEY; assert.throws(() => a.do(fn)); a.s.fail = ''; };   // Notiz geschrieben, Eintrag nicht
   clock.t += 5000;
-  half((d) => L.updateBottle(d, x.id, { time: x.time, ml: 65 })); half((d) => L.stopRunning(d, a.now()));
-  half((d) => L.addDiaper(d, { time: a.now(), kind: 'N' })); half((d) => L.discardRunning(d)); half((d) => L.deleteBottle(d, x.id));
+  half((d) => L.updateBottle(d, x.id, { time: x.time, ml: 65 })); half((d) => Alt.stopRunning(d, a.now()));
+  half((d) => L.addDiaper(d, { time: a.now(), kind: 'N' })); half((d) => Alt.discardRunning(d)); half((d) => L.deleteBottle(d, x.id));
   await a.sync(); await b.sync(); same(a, b);
   assert.deepEqual([b.db.bottles[0].ml, !!b.db.running, b.db.entries.length, b.db.diapers.length], [90, true, 0, 0]);
 });
@@ -1116,7 +1155,7 @@ await test('Sicherung mitten im Stillen zurückgeholt: Beendetes läuft nicht wi
       a.start(); await a.sync(); await (again ? b.sync() : null); clock.t += 10 * MIN;
       const saved = store.backup(path.join(dir, 's' + again));
       clock.t += 10 * MIN; const e = a.stop(); await a.sync();
-      clock.t += MIN; a.do((d) => L.updateEntry(d, e.id, { start: e.start, end: e.start + 15 * MIN, side: 'L' })); await a.sync();
+      clock.t += MIN; a.do((d) => Alt.updateEntry(d, e.id, { start: e.start, end: e.start + 15 * MIN, side: 'L' })); await a.sync();
       clock.t += 25 * MIN; a.start(); if (!again) { clock.t += 15 * MIN; a.stop(); } await a.sync();
       const want = a.view();
       store.close(); restore(file, path.join(dir, 's' + again, saved), secret); store = openStore(file, secret); net = link(store); a.net = b.net = net;
@@ -1141,12 +1180,12 @@ await test('Zufall: eine bedient, schlechtes Netz – überall steht genau das, 
       if (rnd() < 0.15) clock.t += Math.floor(rnd() * 25) * MIN;
       const n = a.now(), o = rnd();
       if (undo && rnd() < 0.4) { const u = undo; undo = null; undos++; both(u); }
-      else if (o < 0.18) { undo = null; both((d) => L.startRunning(d, n)); }
-      else if (o < 0.34 && want.running) { const r = { ...want.running }, id = 'uhr-' + L.runId(r); both((d) => L.stopRunning(d, n)); undo = (d) => { if (d.running || !L.getEntry(d, id)) return false; L.deleteEntry(d, id); return L.restoreRunning(d, r); }; }
-      else if (o < 0.4 && want.running) { const r = { ...want.running }; both((d) => !!L.discardRunning(d)); undo = (d) => L.restoreRunning(d, r); }
-      else if (o < 0.46 && want.running) { const w = rnd() < 0.5 ? 'L' : 'R'; both((d) => L.toggleRunningSide(d, w)); }
-      else if (o < 0.5 && want.running) { const s = want.running.start - Math.floor(rnd() * 9) * MIN; both((d) => L.moveRunning(d, s)); }
-      else if (o < 0.55 && want.entries.length) { const e = want.entries[Math.floor(rnd() * want.entries.length)]; both((d) => !!L.deleteEntry(d, e.id)); undo = (d) => !!L.addEntry(d, e); }
+      else if (o < 0.18) { undo = null; both((d) => Alt.startRunning(d, n)); }
+      else if (o < 0.34 && want.running) { const r = { ...want.running }, id = 'uhr-' + L.runId(r); both((d) => Alt.stopRunning(d, n)); undo = (d) => { if (d.running || !Alt.getEntry(d, id)) return false; Alt.deleteEntry(d, id); return Alt.restoreRunning(d, r); }; }
+      else if (o < 0.4 && want.running) { const r = { ...want.running }; both((d) => !!Alt.discardRunning(d)); undo = (d) => Alt.restoreRunning(d, r); }
+      else if (o < 0.46 && want.running) { const w = rnd() < 0.5 ? 'L' : 'R'; both((d) => Alt.toggleRunningSide(d, w)); }
+      else if (o < 0.5 && want.running) { const s = want.running.start - Math.floor(rnd() * 9) * MIN; both((d) => Alt.moveRunning(d, s)); }
+      else if (o < 0.55 && want.entries.length) { const e = want.entries[Math.floor(rnd() * want.entries.length)]; both((d) => !!Alt.deleteEntry(d, e.id)); undo = (d) => !!Alt.addEntry(d, e); }
       else if (o < 0.88) await a.sync(); else await b.sync();
     }
     net.lost = null;
@@ -1174,11 +1213,11 @@ await test('Zufall: Uhren auf vier Handys, oft ohne Netz – keine angefangene S
       else if (o < 0.34 && run) {
         // Wer verwirft, sieht die Uhr – auch das eigene Stillen, das darin aufgegangen ist
         const res = G.load(p.s).reserve, own = res && res.fuer === L.runId(run) ? res.uhr : null;
-        p.do((d) => L.discardRunning(d)); gone.add(L.runId(run)); if (own) gone.add(L.runId(own));
-        undo = own ? null : { p, id: L.runId(run), until: clock.t + 6000, fn: () => p.do((d) => L.restoreRunning(d, run)) };
+        p.do((d) => Alt.discardRunning(d)); gone.add(L.runId(run)); if (own) gone.add(L.runId(own));
+        undo = own ? null : { p, id: L.runId(run), until: clock.t + 6000, fn: () => p.do((d) => Alt.restoreRunning(d, run)) };
       }
-      else if (o < 0.4 && run) p.do((d) => L.toggleRunningSide(d, pick(['L', 'R'])));
-      else if (o < 0.43 && run) p.do((d) => L.moveRunning(d, d.running.start - Math.floor(rnd() * 5) * MIN));
+      else if (o < 0.4 && run) p.do((d) => Alt.toggleRunningSide(d, pick(['L', 'R'])));
+      else if (o < 0.43 && run) p.do((d) => Alt.moveRunning(d, d.running.start - Math.floor(rnd() * 5) * MIN));
       else await p.sync();
     }
     net.mode = 'an'; net.lost = null;
@@ -1216,13 +1255,13 @@ await test('Zufall: vier Handys, schlechtes Netz, falsche Uhren – am Ende übe
       const touch = (id, value) => { const o = alone.get(id); if (o && o.p !== p) o.shared = true; if (!o) alone.set(id, { p, value, shared: false }); else o.value = value; };
       if (op === 0) { const x = p.do((q) => L.addBottle(q, { time: at, ml: 10 + Math.floor(rnd() * 200) })); if (x) touch(x.id, x.ml); }
       else if (op === 1) { const x = p.do((q) => L.addDiaper(q, { time: at, kind: pick(['N', 'S', 'NS']) })); if (x) touch(x.id, x.kind); }
-      else if (op === 2) { const x = p.do((q) => L.addEntry(q, { start: at, end: at + 20 * MIN, side: pick(['L', 'R', '']) })); if (x) touch(x.id, x.side); }
+      else if (op === 2) { const x = p.do((q) => Alt.addEntry(q, { start: at, end: at + 20 * MIN, side: pick(['L', 'R', '']) })); if (x) touch(x.id, x.side); }
       else if (op === 3 && d.bottles.length) { const o = pick(d.bottles), ml = 10 + Math.floor(rnd() * 200); if (p.do((q) => L.updateBottle(q, o.id, { time: o.time, ml }))) touch(o.id, ml); }
       else if (op === 4 && d.bottles.length) { const o = pick(d.bottles); p.do((q) => L.deleteBottle(q, o.id)); touch(o.id, null); }
       else if (op === 5 && d.diapers.length) { const o = pick(d.diapers); p.do((q) => L.deleteDiaper(q, o.id)); touch(o.id, null); }
-      else if (op === 6) p.do((q) => (q.running ? L.stopRunning(q, Math.max(p.now(), q.running.start)) : L.startRunning(q, p.now())));
-      else if (op === 7) p.do((q) => L.toggleRunningSide(q, pick(['L', 'R'])));
-      else if (op === 8 && d.entries.length) { const o = pick(d.entries); p.do((q) => L.deleteEntry(q, o.id)); touch(o.id, null); }
+      else if (op === 6) p.do((q) => (q.running ? Alt.stopRunning(q, Math.max(p.now(), q.running.start)) : Alt.startRunning(q, p.now())));
+      else if (op === 7) p.do((q) => Alt.toggleRunningSide(q, pick(['L', 'R'])));
+      else if (op === 8 && d.entries.length) { const o = pick(d.entries); p.do((q) => Alt.deleteEntry(q, o.id)); touch(o.id, null); }
     };
     net.hook = async () => { if (rnd() < 0.3) act(pick(phones)); };
     for (let i = 0; i < 120; i++) {

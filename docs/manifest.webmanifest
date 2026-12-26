@@ -1,7 +1,7 @@
 {
-  "name": "Stillen",
-  "short_name": "Stillen",
-  "description": "Stillzeiten einfach notieren",
+  "name": "Tagebuch",
+  "short_name": "Tagebuch",
+  "description": "Pre-Milch und Windeln einfach notieren",
   "lang": "de",
   "start_url": "./",
   "scope": "./",

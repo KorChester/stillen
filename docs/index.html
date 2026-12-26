@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="de" data-fassung="1.3.9-0af00d40">
+<html lang="de" data-fassung="2.0.0-12aeaf40">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Stillen</title>
+<title>Baby-Tagebuch</title>
 <meta name="robots" content="noindex, nofollow">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://stillen.physiques-unlimited.de; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="color-scheme" content="light dark">
@@ -11,7 +11,7 @@
 <meta name="theme-color" content="#131011" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Stillen">
+<meta name="apple-mobile-web-app-title" content="Tagebuch">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="format-detection" content="telephone=no">
 <link rel="manifest" href="manifest.webmanifest">
@@ -28,7 +28,7 @@
 
 <div class="app">
   <header class="top">
-    <h1>Stillen</h1>
+    <h1>Tagebuch</h1>
     <button type="button" class="who" id="btn-who" aria-label="Wer trägt ein?" hidden><span id="who-now"></span><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg></button>
     <a class="icon-btn" id="btn-stats" href="auswertung.html" aria-label="Auswertung">
       <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M5 20v-7M12 20V5M19 20v-10"/></svg>
@@ -39,50 +39,27 @@
   </header>
 
   <button type="button" class="install-banner" id="install-banner" hidden>
-    Tipp: Stillen als App auf den Home-Bildschirm legen
+    Tipp: Das Tagebuch als App auf den Home-Bildschirm legen
   </button>
   <div class="error-bar" id="error-bar" role="alert" hidden></div>
   <p class="error-bar load-note" id="load-note">Die App lädt gerade nicht. Bitte das Internet prüfen und <a href="./">noch einmal öffnen</a>. Die Einträge bleiben erhalten.</p>
 
   <section class="hero card" id="hero">
-    <div id="idle">
-      <p class="hero-label" id="idle-label"></p>
-      <p class="hero-big" id="idle-big"></p>
-      <p class="hero-detail" id="idle-detail"></p>
-      <p class="hero-next" id="idle-next" hidden></p>
-    </div>
-    <div id="running" hidden>
-      <p class="hero-label">Stillt seit <span id="run-since"></span><button type="button" class="link inline" id="btn-adjust">ändern</button></p>
-      <p class="timer" id="timer" role="timer">00:00</p>
-      <div class="chips" role="group" aria-label="Seite">
-        <button type="button" class="chip" id="side-L" aria-pressed="false">Links</button>
-        <button type="button" class="chip" id="side-R" aria-pressed="false">Rechts</button>
-      </div>
-      <p class="hero-detail muted" id="run-gap" hidden></p>
-      <p class="hint" id="run-long" hidden>Läuft schon über 2 Stunden. Vergessen zu stoppen? Tippe auf „Fertig“, dann kannst du das Ende korrigieren.</p>
-      <button type="button" class="link danger" id="btn-discard">Verwerfen</button>
-    </div>
+    <p class="hero-label" id="last-label"></p>
+    <p class="hero-big" id="last-big"></p>
+    <p class="hero-detail" id="last-detail"></p>
+    <p class="hero-next" id="last-next" hidden></p>
   </section>
 
-  <section class="mini card" id="last-card" hidden>
-    <p class="mini-row" id="bottle-card" hidden>
-      <span class="mini-label">Pre-Milch</span>
-      <span class="mini-value" id="bottle-last"></span>
-    </p>
-    <p class="mini-row" id="diaper-card" hidden>
+  <section class="mini card" id="diaper-card" hidden>
+    <p class="mini-row">
       <span class="mini-label">Windel</span>
       <span class="mini-value" id="diaper-last"></span>
     </p>
   </section>
 
   <section class="history" aria-labelledby="history-title">
-    <div class="history-head">
-      <h2 id="history-title">Verlauf</h2>
-      <button type="button" class="link with-icon" id="btn-add">
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-        Nachtragen
-      </button>
-    </div>
+    <h2 id="history-title">Verlauf</h2>
     <div id="list"></div>
     <button type="button" class="secondary more" id="btn-more" hidden>Ältere Tage anzeigen</button>
     <p class="backup-line" id="family-line" hidden></p>
@@ -95,12 +72,7 @@
 
 <nav class="bar" aria-label="Eintragen">
   <div class="bar-inner">
-    <button type="button" class="main-btn" id="btn-main">
-      <span class="ic" id="ic-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path class="fill" d="M8 5.2v13.6L19 12z"/></svg></span>
-      <span class="ic" id="ic-stop" aria-hidden="true" hidden><svg viewBox="0 0 24 24" width="22" height="22"><rect class="fill" x="6" y="6" width="12" height="12" rx="2.5"/></svg></span>
-      <span id="btn-main-label"><span id="btn-main-word">Stillen</span><span id="btn-main-extra"> starten</span></span>
-    </button>
-    <button type="button" class="side-btn slim" id="btn-bottle" aria-label="Pre-Milch eintragen">Pre</button>
+    <button type="button" class="main-btn" id="btn-bottle">Pre-Milch</button>
     <button type="button" class="side-btn" id="btn-diaper">Wickeln</button>
   </div>
 </nav>
@@ -114,7 +86,7 @@
   <div class="install-inner">
     <div class="install-head">
       <img src="icon-180.png" alt="" class="install-icon" width="60" height="60">
-      <h2 id="install-title">Stillen auf den Home-Bildschirm</h2>
+      <h2 id="install-title">Tagebuch auf den Home-Bildschirm</h2>
     </div>
     <p id="install-why"></p>
     <ol class="guide" id="guide"></ol>
@@ -131,41 +103,6 @@
     <button type="button" class="link" id="stats-close">Zurück</button>
   </div>
   <div class="stats-frame" id="stats-frame"></div>
-</dialog>
-
-<dialog class="sheet" id="dlg-edit" aria-labelledby="edit-title">
-  <form class="sheet-inner" id="edit-form" novalidate>
-    <div class="sheet-head">
-      <h2 id="edit-title" tabindex="-1" autofocus>Eintrag</h2>
-      <button type="button" class="link" id="edit-cancel">Abbrechen</button>
-    </div>
-    <p class="hint" id="edit-hint" hidden></p>
-    <p class="by" id="edit-by" hidden></p>
-    <div class="field">
-      <label for="edit-date">Datum</label>
-      <input type="date" id="edit-date">
-    </div>
-    <div class="field-row" id="edit-times">
-      <div class="field">
-        <label for="edit-start">Beginn</label>
-        <input type="time" id="edit-start">
-      </div>
-      <div class="field" id="edit-end-field">
-        <label for="edit-end">Ende</label>
-        <input type="time" id="edit-end">
-      </div>
-    </div>
-    <div class="field" id="edit-side-row">
-      <span class="label" id="edit-side-label">Seite (wenn du magst)</span>
-      <div class="chips" role="group" aria-labelledby="edit-side-label">
-        <button type="button" class="chip" id="edit-side-L" aria-pressed="false">Links</button>
-        <button type="button" class="chip" id="edit-side-R" aria-pressed="false">Rechts</button>
-      </div>
-    </div>
-    <p class="preview" id="edit-preview" aria-live="polite"></p>
-    <button type="submit" class="primary" id="edit-save">Speichern</button>
-    <button type="button" class="link danger center" id="edit-delete" hidden>Eintrag löschen</button>
-  </form>
 </dialog>
 
 <dialog class="sheet" id="dlg-diaper" aria-labelledby="diaper-title">
@@ -304,17 +241,17 @@
     </div>
 
     <section class="set-block">
-      <label for="set-target" class="set-label">Nächstes Stillen anzeigen</label>
+      <label for="set-target" class="set-label">Nächste Pre-Milch anzeigen</label>
       <select id="set-target">
         <option value="0">Aus</option>
-        <option value="90">1½ Std nach Beginn</option>
-        <option value="120">2 Std nach Beginn</option>
-        <option value="150">2½ Std nach Beginn</option>
-        <option value="180">3 Std nach Beginn</option>
-        <option value="210">3½ Std nach Beginn</option>
-        <option value="240">4 Std nach Beginn</option>
+        <option value="90">nach 1½ Stunden</option>
+        <option value="120">nach 2 Stunden</option>
+        <option value="150">nach 2½ Stunden</option>
+        <option value="180">nach 3 Stunden</option>
+        <option value="210">nach 3½ Stunden</option>
+        <option value="240">nach 4 Stunden</option>
       </select>
-      <p class="set-note">Zeigt oben, wann das nächste Stillen etwa dran ist – gerechnet ab dem Beginn des letzten Stillens.</p>
+      <p class="set-note">Zeigt oben, wann die nächste Pre-Milch etwa dran ist.</p>
     </section>
 
     <section class="set-block">
@@ -344,6 +281,10 @@
 
     <section class="set-block small">
       <p id="info-count"></p>
+      <div id="info-feeds" hidden>
+        <p class="feeds-line"><span id="feeds-count"></span><button type="button" class="link" id="btn-feeds" aria-expanded="false" aria-controls="feeds-list">Ansehen</button></p>
+        <div class="feeds-list" id="feeds-list" hidden></div>
+      </div>
       <p id="info-storage"></p>
       <p id="info-version"></p>
     </section>

@@ -1,10 +1,10 @@
-/* Stillen – Oberfläche */
+/* Baby-Tagebuch (früher „Stillen“) – Oberfläche */
 (function () {
   'use strict';
 
   var L = window.StillenLogic, G = window.StillenAbgleich, Q = window.StillenQR, A = window.StillenAnleitung;
-  var VERSION = '1.3.9';
-  var BUILD = '1.3.9-0af00d40';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
+  var VERSION = '2.0.0';
+  var BUILD = '2.0.0-12aeaf40';   // setzt werkzeuge/version.mjs, gleich in index.html, app.css und logic.js
   var DAYS_STEP = 7;
   var RELOAD_KEY = 'stillen.neu-laden';
 
@@ -64,7 +64,6 @@
   var toastTimer = 0;
   var toastUndo = null;
   var toastUntil = 0;     // Uhrzeit, ab der sie nicht mehr gilt (falls das Handy zwischendurch schlief)
-  var edit = null;   // offenes Fenster „Eintrag ändern / Nachtragen / Beginn ändern“
   var dia = null;    // offenes Fenster „Wickeln / Windel ändern“
   var bot = null;    // offenes Fenster „Pre-Milch / Pre-Milch ändern“
 
@@ -72,7 +71,6 @@
   // Öffnet oder schließt ein Tipp ein Fenster (oder rutscht die Liste), liegt unter dem Finger plötzlich etwas
   // anderes. Deshalb zählt ein zweiter Tipp auf fast dieselbe Stelle kurz nicht. Ein Tipp an einer anderen Stelle
   // ist Absicht und zählt sofort.
-  var guardUntil = 0;                      // Hauptknopf: kurz nach Start/Stopp kein zweiter Tipp
   var lastTap = { x: -9999, y: -9999, known: true };   // wo zuletzt getippt wurde
   var spot = null;                         // geschützte Stelle: { x, y, until }
   var SPOT = 32;                           // Umkreis in Pixeln (gut eine Fingerkuppe)
@@ -181,14 +179,7 @@
 
   function refresh() {
     if (toastUntil && Date.now() >= toastUntil) hideToast();   // war das Handy zwischendurch gesperrt, gilt „Rückgängig“ nicht mehr
-    var ran = db.running && L.runId(db.running);
     if (store) db = L.load(store).db;
-    // Hat gerade ein anderes Handy gestartet oder beendet, wechselt der große Knopf (oder die Uhr darüber) womöglich unter
-    // dem Finger: Der Tipp galt noch dem alten Stand und darf die Uhr der anderen nicht beenden oder verwerfen.
-    if (ran !== (db.running && L.runId(db.running))) {
-      guardUntil = Math.max(guardUntil, ticks() + 800);
-      disarm($('btn-discard'), 'Verwerfen');
-    }
     renderAll();
     if (hasData()) askPersist();
   }
@@ -221,91 +212,49 @@
   function renderAll() {
     var now = Date.now();
     renderHero(now);
-    renderLastCard(now);
+    renderDiaperCard(now);
     renderList(now);
     renderFamily();
   }
 
+  // Große Anzeige: die letzte Pre-Milch
   function renderHero(now) {
-    var r = db.running;
-    var hero = $('hero');
-    show($('idle'), !r);
-    show($('running'), !!r);
-    hero.classList.toggle('is-running', !!r);
-    show($('ic-play'), !r);
-    show($('ic-stop'), !!r);
-    // „ starten“ steht in einem eigenen Stück: Auf sehr schmalen Handys blendet das Aussehen es aus.
-    setText($('btn-main-word'), r ? 'Fertig' : 'Stillen');
-    setText($('btn-main-extra'), r ? '' : ' starten');
-
-    if (r) {
-      hero.classList.remove('is-empty');
-      setText($('run-since'), L.clock(r.start));
-      setText($('timer'), L.timerText(now - r.start));
-      setPressed($('side-L'), r.side.indexOf('L') >= 0);
-      setPressed($('side-R'), r.side.indexOf('R') >= 0);
-      var last = db.entries[0];
-      var gap = '';
-      if (last && last.start <= r.start) {
-        gap = L.durText(L.minutesBetween(last.start, r.start)) + ' nach dem letzten Anlegen';
-      }
-      setText($('run-gap'), gap);
-      show($('run-gap'), !!gap);
-      show($('run-long'), now - r.start > L.LONG);
-      return;
-    }
-
     var info = L.heroInfo(db, now);
-    hero.classList.toggle('is-empty', !info);
+    $('hero').classList.toggle('is-empty', !info);
+    show($('last-next'), !!info && !!info.next);
     if (!info) {
-      var onlyOther = db.diapers.length + db.bottles.length > 0;
-      setText($('idle-label'), onlyOther ? 'Stillen' : 'Willkommen');
-      setText($('idle-big'), onlyOther ? 'Noch kein Eintrag' : 'Noch keine Einträge');
-      setText($('idle-detail'), 'Tippe unten auf „Stillen starten“, sobald du anlegst.');
-      show($('idle-next'), false);
+      var none = !hasData();
+      setText($('last-label'), none ? 'Willkommen' : 'Pre-Milch');
+      setText($('last-big'), none ? 'Noch keine Einträge' : 'Noch kein Eintrag');
+      setText($('last-detail'), 'Tippe unten auf „Pre-Milch“, wenn es ein Fläschchen gab.');
       return;
     }
-    var e = info.last;
-    setText($('idle-label'), 'Seit dem letzten Anlegen');
-    setText($('idle-big'), L.sinceText(info.since));
-    var day = L.dayLabel(e.start, now);   // „Heute 14:05“, aber „Di, 22. Dez., 14:05“
-    var detail = day + (/\d/.test(day) ? ', ' : ' ') + L.clock(e.start) + ' – ' + L.clock(e.end) +
-      ' · ' + L.durText(L.minutesBetween(e.start, e.end));
-    if (e.side) detail += ' · ' + L.sideText(e.side, true).replace(' ', '\u00a0');   // „Beide Seiten“ bleibt beisammen
-    setText($('idle-detail'), detail);
-    if (info.next) {
-      setText($('idle-next'), info.overdue ? 'Fällig seit etwa ' + L.clock(info.next) : 'Nächstes etwa um ' + L.clock(info.next));
-    }
-    show($('idle-next'), !!info.next);
+    var b = info.last, day = L.dayLabel(b.time, now);   // „Heute 14:05“, aber „Di, 22. Dez., 14:05“
+    setText($('last-label'), 'Seit der letzten Pre-Milch');
+    setText($('last-big'), L.sinceText(info.since));
+    setText($('last-detail'), day + (/\d/.test(day) ? ', ' : ' ') + L.clock(b.time) + ' · ' + L.mlText(b.ml));
+    if (info.next) setText($('last-next'), info.overdue ? 'Fällig seit etwa ' + L.clock(info.next) : 'Nächste etwa um ' + L.clock(info.next));
   }
 
-  // Kleine Karte unter der großen Anzeige: letzte Pre-Milch und letzte Windel (jeweils nur, wenn es eine gibt)
-  function renderLastCard(now) {
-    var bottle = db.bottles.length ? db.bottles[0] : null;
+  // Kleine Karte darunter: die letzte Windel
+  function renderDiaperCard(now) {
     var diaper = db.diapers.length ? db.diapers[0] : null;
-    show($('bottle-card'), !!bottle);
-    if (bottle) setText($('bottle-last'), L.lastText(bottle.time, now) + ' · ' + L.mlText(bottle.ml));
     show($('diaper-card'), !!diaper);
     if (diaper) setText($('diaper-last'), L.lastText(diaper.time, now) + ' · ' + L.kindText(diaper.kind));
-    show($('last-card'), !!(bottle || diaper));
   }
 
   function renderList(now) {
     lastDayKey = L.dateValue(now);
-    var res = L.groupDays(db.entries, db.diapers, now, daysShown, db.bottles);
+    var res = L.groupDays(db.bottles, db.diapers, now, daysShown);
     var frag = document.createDocumentFragment();
 
     if (!res.groups.length) {
-      frag.appendChild(el('p', 'list-empty', 'Hier erscheinen die Einträge. Frühere Zeiten kannst du über „Nachtragen“ eintragen.'));
+      frag.appendChild(el('p', 'list-empty', 'Hier erscheinen die Einträge. Etwas vergessen? Einfach eintragen und dabei die Uhrzeit ändern.'));
     } else {
-      var anyRows = res.groups.some(function (g) { return g.rows.length > 0; });
-      if (anyRows) {
+      if (res.groups.some(function (g) { return g.rows.length > 0; })) {
         var cols = el('div', 'cols');
         cols.setAttribute('aria-hidden', 'true');
-        cols.appendChild(el('span', '', 'Zeit'));
-        cols.appendChild(el('span', '', 'Dauer'));
-        cols.appendChild(el('span', '', 'Seite'));
-        cols.appendChild(el('span', '', 'Abstand'));
+        ['Zeit', 'Menge', 'Abstand'].forEach(function (name) { cols.appendChild(el('span', '', name)); });
         frag.appendChild(cols);
       }
 
@@ -313,40 +262,21 @@
         var day = el('section', 'day');
         var head = el('div', 'day-head');
         head.appendChild(el('h3', 'day-title', g.label));
-        head.appendChild(el('span', 'day-count', g.rows.length ? g.rows.length + ' Mal gestillt' : ''));
+        head.appendChild(el('span', 'day-count', g.rows.length ? L.bottleSummary(g.rows.length, g.ml) : ''));
         day.appendChild(head);
         var card = el('div', 'day-rows');
 
         g.rows.forEach(function (r) {
-          var e = r.entry;
-          var mins = L.minutesBetween(e.start, e.end);
-          var b = el('button', 'row');
-          b.type = 'button';
-          b.setAttribute('data-id', e.id);
-          b.setAttribute('aria-label', L.clock(e.start) + ' bis ' + L.clock(e.end) + ', ' + L.durText(mins) +
-            (e.side ? ', ' + L.sideText(e.side, true) : '') +
+          var b = r.bottle, row = el('button', 'row');
+          row.type = 'button';
+          row.setAttribute('data-id', b.id);
+          row.setAttribute('aria-label', 'Pre-Milch um ' + L.clock(b.time) + ', ' + L.mlText(b.ml) +
             (r.gap !== null ? ', Abstand ' + L.durText(r.gap) : '') + '. Zum Ändern tippen.');
-          b.appendChild(el('span', 'c-time', L.clock(e.start) + ' – ' + L.clock(e.end)));
-          b.appendChild(el('span', 'c-dur', L.durShort(mins)));
-          b.appendChild(el('span', 'c-side', L.sideText(e.side, false)));
-          b.appendChild(el('span', 'c-gap', L.gapText(r.gap)));
-          card.appendChild(b);
+          row.appendChild(el('span', 'c-time', L.clock(b.time)));
+          row.appendChild(el('span', 'c-ml', L.mlText(b.ml)));
+          row.appendChild(el('span', 'c-gap', L.gapText(r.gap)));
+          card.appendChild(row);
         });
-
-        if (g.bottles.length) {
-          var pre = el('div', 'day-diapers');
-          pre.appendChild(el('p', 'dd-summary', L.bottleSummary(g.bottles.length, g.ml)));
-          var preChips = el('div', 'dd-chips');
-          g.bottles.forEach(function (x) {
-            var c = el('button', 'dchip', L.clock(x.time) + ' ' + L.mlText(x.ml));
-            c.type = 'button';
-            c.setAttribute('data-bottle', x.id);
-            c.setAttribute('aria-label', 'Pre-Milch um ' + L.clock(x.time) + ', ' + L.mlText(x.ml) + '. Zum Ändern tippen.');
-            preChips.appendChild(c);
-          });
-          pre.appendChild(preChips);
-          card.appendChild(pre);
-        }
 
         if (g.diapers.length) {
           var box = el('div', 'day-diapers');
@@ -355,7 +285,7 @@
           g.diapers.forEach(function (d) {
             var c = el('button', 'dchip', L.clock(d.time) + ' ' + L.kindText(d.kind));
             c.type = 'button';
-            c.setAttribute('data-diaper', d.id);
+            c.setAttribute('data-id', d.id);
             c.setAttribute('aria-label', 'Windel um ' + L.clock(d.time) + ', ' + L.kindText(d.kind) + '. Zum Ändern tippen.');
             chips.appendChild(c);
           });
@@ -381,7 +311,7 @@
     if (toastUntil && now >= toastUntil) hideToast();
     if (L.dateValue(now) !== lastDayKey) renderList(now);
     renderHero(now);
-    renderLastCard(now);
+    renderDiaperCard(now);
     syncDiaperClock(now);
     syncBottleClock(now);
   }
@@ -441,77 +371,6 @@
     btn.classList.remove('armed');
   }
 
-  /* ---------- Starten und Stoppen ---------- */
-
-  function guard() {
-    var now = ticks();
-    if (now < guardUntil) return false;
-    guardUntil = now + 800;
-    return true;
-  }
-
-  function onMain() {
-    if (!guard()) return;
-    hideToast();
-    disarm($('btn-discard'), 'Verwerfen');
-    if (db.running) stopFeeding(); else startFeeding();
-  }
-
-  // Läuft noch die Uhr, die hier zu sehen ist? Der Abgleich kann gerade eine andere gebracht haben.
-  function sameTimer(d) { return !!d.running && !!db.running && L.runId(d.running) === L.runId(db.running); }
-
-  function startFeeding() {
-    var now = Date.now();
-    if (!mutate(function (d) { return L.startRunning(d, now); })) return;
-    // Weit unten im Verlauf getippt? Die Uhr und „Links / Rechts“ stehen oben
-    var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    window.scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' });
-  }
-
-  function stopFeeding() {
-    var now = Date.now();
-    var before = null;
-    var entry = mutate(function (d) {
-      if (!sameTimer(d)) return false;
-      before = d.running;
-      return L.stopRunning(d, now);
-    });
-    if (!entry) return;
-    function saved() {
-      // War ein anderes Handy mit dem Beenden schneller, gilt dessen Eintrag
-      var cur = L.getEntry(db, entry.id);
-      if (!unchanged(cur, entry)) { toast(elsewhere(cur)); return; }
-      toast('Gespeichert · ' + L.durText(L.minutesBetween(entry.start, entry.end)), function () {
-        return mutate(function (d) {
-          if (d.running || !unchanged(L.getEntry(d, entry.id), entry)) return false;
-          L.deleteEntry(d, entry.id);
-          return L.restoreRunning(d, before);
-        });
-      });
-    }
-    if (entry.end - entry.start > L.LONG) {
-      openEdit('entry', entry.id, 'long');
-      if (edit) edit.unchanged = saved;   // Fenster ohne Änderung geschlossen: zeigen, was jetzt gespeichert ist
-    } else saved();
-  }
-
-  function onDiscard() {
-    twoTap($('btn-discard'), 'Verwerfen', 'Wirklich verwerfen?', function () {
-      var removed = null;
-      var ok = mutate(function (d) { removed = sameTimer(d) ? L.discardRunning(d) : null; return !!removed; });
-      if (ok && removed) {
-        toast('Verworfen', function () {
-          return mutate(function (d) { return L.restoreRunning(d, removed); });
-        });
-      }
-    });
-  }
-
-  function onSide(which, node) {
-    if (!fresh(node)) return;
-    mutate(function (d) { return sameTimer(d) && L.toggleRunningSide(d, which); });
-  }
-
   /* ---------- Fenster ---------- */
 
   var pageY = null;   // wo die Seite stand, als das Fenster aufging
@@ -566,7 +425,7 @@
   }
 
   // Doppeltipps abfangen: Der zweite Tipp träfe sonst das, was nach dem Öffnen oder Schließen
-  // eines Fensters plötzlich unter dem Finger liegt (zum Beispiel „Stillen starten“).
+  // eines Fensters plötzlich unter dem Finger liegt (zum Beispiel „Pre-Milch“ in der Leiste unten).
   // Läuft vor allen anderen Tipp-Empfängern. Ein Tipp auf die geschützte Stelle zählt nicht und verlängert
   // den Schutz ein wenig (höchstens auf das Doppelte), damit auch drei schnelle Tipps nichts auslösen.
   function tapShield(ev) {
@@ -585,86 +444,12 @@
     lastTap = { x: x, y: y, known: known };
   }
 
-  /* ---------- Eintrag ändern / nachtragen ---------- */
+  /* ---------- Für beide Fenster zum Eintragen ---------- */
 
   function setField(input, value) {
     // defaultValue: Das iOS-„Zurücksetzen“ springt dann auf die alte Zeit statt auf leer
     input.defaultValue = value;
     input.value = value;
-  }
-
-  function openEdit(mode, id, reason) {
-    hideToast();
-    var now = Date.now();
-    var start, end, side, entry = null;
-    if (mode === 'entry') {
-      entry = L.getEntry(db, id);
-      if (!entry) { refresh(); return; }
-      start = entry.start; end = entry.end; side = entry.side;
-    } else if (mode === 'running') {
-      if (!db.running) return;
-      start = db.running.start; end = null; side = db.running.side;
-    } else {
-      end = now;
-      start = now - 20 * L.MIN;
-      side = '';
-    }
-    edit = {
-      mode: mode,
-      id: entry ? entry.id : null,
-      side: side,
-      original: mode === 'new' ? null : { start: start, end: end },
-      before: entry ? { id: entry.id, start: entry.start, end: entry.end, side: entry.side } : null,
-      touched: false,
-      endTouched: false,
-      dateTouched: false   // erst wenn das Datum von Hand gewählt wurde, gilt es wörtlich
-    };
-
-    setText($('edit-title'), mode === 'new' ? 'Stillen nachtragen' : mode === 'running' ? 'Beginn ändern' : 'Eintrag ändern');
-    setField($('edit-date'), L.dateValue(start));
-    $('edit-date').max = L.dateValue(now);
-    setField($('edit-start'), L.clock(start));
-    setField($('edit-end'), end !== null ? L.clock(end) : '');
-    show($('edit-end-field'), mode !== 'running');
-    show($('edit-side-row'), mode !== 'running');
-    $('edit-times').classList.toggle('single', mode === 'running');
-    renderEditSide();
-    show($('edit-delete'), mode === 'entry');
-    showAuthor($('edit-by'), mode === 'entry' ? id : null);
-    disarm($('edit-delete'), 'Eintrag löschen');
-    var hint = '';
-    if (reason === 'long') {
-      hint = 'Das waren ' + L.durText(L.minutesBetween(start, end)) +
-        '. Falls du vergessen hast zu stoppen: Ende korrigieren und speichern.';
-    }
-    setText($('edit-hint'), hint);
-    show($('edit-hint'), !!hint);
-    setText($('edit-cancel'), hint ? 'So lassen' : 'Abbrechen');   // die lange Zeit ist schon gespeichert
-    updateEditPreview();
-    openDialog($('dlg-edit'));
-  }
-
-  function renderEditSide() {
-    if (!edit) return;
-    setPressed($('edit-side-L'), edit.side.indexOf('L') >= 0);
-    setPressed($('edit-side-R'), edit.side.indexOf('R') >= 0);
-  }
-
-  function readForm() {
-    return {
-      date: $('edit-date').value,
-      start: $('edit-start').value,
-      end: edit && edit.mode === 'running' ? null : $('edit-end').value,
-      dateFixed: !!(edit && edit.dateTouched)
-    };
-  }
-
-  // Liest das Formular. Solange das Datum nicht von Hand gewählt wurde, zeigt das Datumsfeld den Tag,
-  // den die App für die Uhrzeit gefunden hat (zum Beispiel heute statt gestern kurz nach Mitternacht).
-  function resolveEdit(now) {
-    var r = L.buildTimes(readForm(), edit.original, now);
-    if (!r.error && !edit.dateTouched && $('edit-date').value !== r.date) setField($('edit-date'), r.date);
-    return r;
   }
 
   function setNote(id, text, isError) {
@@ -673,123 +458,13 @@
     p.classList.toggle('error', !!isError);
   }
 
-  function updateEditPreview() {
-    if (!edit) return;
-    var now = Date.now();
-    var r = resolveEdit(now);
-    if (r.error) {
-      var next = edit.mode === 'new' && r.needsEnd && !edit.endTouched;   // Beginn liegt länger zurück, das Ende steht noch auf jetzt
-      setNote('edit-preview', next ? 'Jetzt noch das Ende einstellen.' : edit.touched ? r.error : '', !next);
-      return;
-    }
-    if (edit.mode === 'running') {
-      var m = L.minutesBetween(r.start, now);
-      setNote('edit-preview', m < 1 ? 'Läuft dann ab jetzt' : 'Läuft dann seit ' + L.durText(m), false);
-      return;
-    }
-    setNote('edit-preview', L.dayLabel(r.start, now) + ' · Dauer: ' + L.durText(L.minutesBetween(r.start, r.end)) +
-      (r.nextDay ? ' (endet am nächsten Tag)' : '') + alreadyThere(r), false);
-  }
-
-  // Steht für diese Zeit schon ein Eintrag da, vielleicht von jemand anderem? Sonst zählt dasselbe Stillen doppelt.
-  function alreadyThere(r) {
-    function min(t) { return Math.floor(t / L.MIN); }
-    var hit = db.entries.filter(function (e) { return e.id !== edit.id && min(e.start) < min(r.end) && min(e.end) > min(r.start); })[0];
-    return hit ? '. Von ' + L.clock(hit.start) + ' bis ' + L.clock(hit.end) + ' steht schon ein Eintrag.' : '';
-  }
-
-  function onEditInput(ev) {
-    if (!edit) return;
-    edit.touched = true;
-    if (ev && ev.target && ev.target.id === 'edit-date') edit.dateTouched = true;
-    if (ev && ev.target && ev.target.id === 'edit-end') edit.endTouched = true;
-    updateEditPreview();
-  }
-
   // Steht der Eintrag noch genauso da, wie er hier zu sehen war?
   function unchanged(cur, before) {
-    return !!cur && ['start', 'end', 'side', 'time', 'kind', 'ml'].every(function (k) { return cur[k] === before[k]; });
+    return !!cur && ['time', 'kind', 'ml'].every(function (k) { return cur[k] === before[k]; });
   }
 
   // Ein anderes Handy war schneller: Was ist mit dem Eintrag passiert?
   function elsewhere(cur) { return cur ? 'Inzwischen woanders geändert – bitte noch einmal ansehen.' : 'Inzwischen woanders gelöscht.'; }
-
-  function onEditSave(ev) {
-    ev.preventDefault();
-    if (!edit) return;
-    var now = Date.now();
-    var r = resolveEdit(now);
-    if (r.error) {
-      edit.touched = true;
-      setNote('edit-preview', r.error, true);
-      return;
-    }
-    var mode = edit.mode, id = edit.id, side = edit.side, before = edit.before, original = edit.original;
-    var res, other = '';
-    if (mode === 'running') {
-      res = mutate(function (d) {
-        if (!d.running || d.running.start !== original.start) { other = d.running ? elsewhere(true) : 'Inzwischen woanders beendet.'; return false; }
-        return L.moveRunning(d, r.start);
-      });
-    } else if (mode === 'new') {
-      res = mutate(function (d) { return L.addEntry(d, { start: r.start, end: r.end, side: side }) || false; });
-    } else {
-      res = mutate(function (d) {
-        var cur = L.getEntry(d, id);
-        if (!unchanged(cur, before)) { other = elsewhere(cur); return false; }
-        return L.updateEntry(d, id, { start: r.start, end: r.end, side: side }) || false;
-      });
-    }
-    if (res === undefined) {
-      setNote('edit-preview', 'Konnte nicht speichern. Bitte noch einmal versuchen.', true);
-      return;
-    }
-    edit.unchanged = null;
-    closeDialog($('dlg-edit'));
-    if (other) {
-      toast(other);
-      return;
-    }
-    if (mode === 'new' && res) {
-      var added = res;
-      toast('Nachgetragen · ' + L.durText(L.minutesBetween(added.start, added.end)), function () {
-        return mutate(function (d) { return L.deleteEntry(d, added.id) ? true : false; });
-      });
-    } else if (mode === 'entry' && res && before) {
-      toast('Gespeichert', function () {
-        return mutate(function (d) { return L.updateEntry(d, before.id, before) ? true : false; });
-      });
-    }
-  }
-
-  function onEditDelete() {
-    twoTap($('edit-delete'), 'Eintrag löschen', 'Wirklich löschen?', function () {
-      if (!edit || !edit.id) return;
-      var id = edit.id, before = edit.before, removed = null, other = '';
-      var ok = mutate(function (d) {
-        var cur = L.getEntry(d, id);
-        if (unchanged(cur, before)) removed = L.deleteEntry(d, id); else other = elsewhere(cur);
-        return !!removed;
-      });
-      if (ok === undefined) {
-        setNote('edit-preview', 'Konnte nicht löschen. Bitte noch einmal versuchen.', true);
-        return;
-      }
-      edit.unchanged = null;
-      closeDialog($('dlg-edit'));
-      if (other) { toast(other); return; }
-      toast('Gelöscht', function () {
-        // Steht er schon wieder da, weil ihn ein anderes Handy zuletzt geändert hat, nicht doppelt anlegen
-        return mutate(function (d) { return !!(L.getEntry(d, removed.id) || L.addEntry(d, removed)); });
-      });
-    });
-  }
-
-  function onEditSide(which, node) {
-    if (!edit || !fresh(node)) return;
-    edit.side = L.toggleSide(edit.side, which);
-    renderEditSide();
-  }
 
   /* ---------- Wickeln ---------- */
 
@@ -925,11 +600,11 @@
     if (mode === 'new' && res) {
       var added = res;
       toast('Windel notiert · ' + L.kindText(added.kind), function () {
-        return mutate(function (d) { return L.deleteDiaper(d, added.id) ? true : false; });
+        return mutate(function (d) { return unchanged(L.getDiaper(d, added.id), added) && !!L.deleteDiaper(d, added.id); });
       });
     } else if (mode === 'entry' && res && before) {
       toast('Gespeichert', function () {
-        return mutate(function (d) { return L.updateDiaper(d, before.id, before) ? true : false; });
+        return mutate(function (d) { return unchanged(L.getDiaper(d, res.id), res) && !!L.updateDiaper(d, before.id, before); });
       });
     }
   }
@@ -1114,11 +789,11 @@
     if (mode === 'new' && res) {
       var added = res;
       toast('Pre-Milch notiert · ' + L.mlText(added.ml), function () {
-        return mutate(function (d) { return L.deleteBottle(d, added.id) ? true : false; });
+        return mutate(function (d) { return unchanged(L.getBottle(d, added.id), added) && !!L.deleteBottle(d, added.id); });
       });
     } else if (mode === 'entry' && res && before) {
       toast('Gespeichert', function () {
-        return mutate(function (d) { return L.updateBottle(d, before.id, before) ? true : false; });
+        return mutate(function (d) { return unchanged(L.getBottle(d, res.id), res) && !!L.updateBottle(d, before.id, before); });
       });
     }
   }
@@ -1551,7 +1226,7 @@
     try {
       var base = location.origin + location.pathname.replace(/[^/]*$/, '');
       shareUrl = base + (view ? 'auswertung.html#' : 'mitmachen.html#') + G.showCode(c);
-      shareName = view ? 'Stillen – Auswertung' : 'Stillen – gemeinsames Tagebuch';   // liest, wer den Link bekommt
+      shareName = view ? 'Baby-Tagebuch – Auswertung' : 'Baby-Tagebuch – zum Mitmachen';   // liest, wer den Link bekommt
       setText($('share-title'), view ? 'Auswertung ansehen' : 'Jemanden dazuholen');
       setText($('share-text'), view
         ? 'Mit der Handy-Kamera scannen. Zeigt nur die Auswertung – ändern kann man damit nichts.'
@@ -1637,21 +1312,48 @@
   }
 
   function countText() {
-    var n = db.entries.length, w = db.diapers.length, p = db.bottles.length;
-    if (!n && !w && !p) return 'Noch keine Einträge';
+    var w = db.diapers.length, p = db.bottles.length;
+    if (!w && !p) return 'Noch keine Einträge';
     var parts = [];
-    if (n) parts.push(n + (n === 1 ? ' Stillzeit' : ' Stillzeiten'));
-    if (w) parts.push(w + (w === 1 ? ' Windel' : ' Windeln'));
     if (p) parts.push(p + ' Mal Pre-Milch');
-    var first = Math.min(n ? db.entries[n - 1].start : Infinity, w ? db.diapers[w - 1].time : Infinity,
-      p ? db.bottles[p - 1].time : Infinity);
+    if (w) parts.push(w + (w === 1 ? ' Windel' : ' Windeln'));
+    var first = Math.min(w ? db.diapers[w - 1].time : Infinity, p ? db.bottles[p - 1].time : Infinity);
     return parts.join(' · ') + ' seit ' + L.longDate(first);
+  }
+
+  // Die früheren Stillzeiten sind nur noch hier zu sehen, zum Nachlesen. „open“ = aufgeklappt
+  function renderFeeds(open) {
+    var n = db.entries.length, box = $('feeds-list');
+    show($('info-feeds'), n > 0);
+    setText($('feeds-count'), n === 1 ? '1 frühere Stillzeit ist noch da.' : n + ' frühere Stillzeiten sind noch da.');
+    setText($('btn-feeds'), open ? 'Ausblenden' : 'Ansehen');
+    $('btn-feeds').setAttribute('aria-expanded', open ? 'true' : 'false');
+    box.textContent = '';
+    show(box, open && n > 0);
+    if (!open) return;
+    L.feedDays(db.entries, Date.now()).forEach(function (d) {
+      var line = el('p');
+      line.appendChild(el('b', '', d.label));
+      d.items.forEach(function (t, i) {
+        line.appendChild(document.createTextNode(i ? ' · ' : ' '));
+        line.appendChild(el('span', '', t));   // jede Zeit bleibt für sich in einer Zeile
+      });
+      box.appendChild(line);
+    });
+  }
+
+  function onFeeds() {
+    if (!fresh($('btn-feeds'))) return;
+    var open = $('feeds-list').hidden;
+    renderFeeds(open);
+    if (open) $('info-feeds').scrollIntoView({ block: 'nearest' });
   }
 
   function renderSettingsInfo() {
     var now = Date.now();
     setText($('info-backup'), 'Zuletzt gesichert: ' + L.backupText(db.lastBackup, now));
     setText($('info-count'), countText());
+    renderFeeds(false);
     renderOld();
     setText($('info-version'), 'Version ' + BUILD);
     try {
@@ -1690,7 +1392,7 @@
     if (sharing) return;
     var now = Date.now();
     var text = L.makeBackup(db, now);
-    var name = 'Stillen-Sicherung-' + L.dateValue(now) + '.json';
+    var name = 'Baby-Tagebuch-Sicherung-' + L.dateValue(now) + '.json';
     var file = null;
     try { file = new File([text], name, { type: 'application/json' }); } catch (e) { file = null; }
     var canShare = false;
@@ -1736,7 +1438,7 @@
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) {
       input.value = '';
-      importNote('Diese Datei ist zu groß für eine Stillen-Sicherung.', true);
+      importNote('Diese Datei ist zu groß für eine Sicherung.', true);
       return;
     }
     var reader = new FileReader();
@@ -1744,7 +1446,7 @@
       input.value = '';
       var parsed = L.parseBackup(String(reader.result || ''));
       if (parsed.error) {
-        importNote('Das ist keine Stillen-Sicherung.', true);
+        importNote('Das ist keine Sicherung aus dieser App.', true);
         return;
       }
       var added = 0;
@@ -1825,12 +1527,12 @@
     var place = android ? 'Startbildschirm' : 'Home-Bildschirm';
     var how = inApp ? '' : ' So geht es ' + (p.name ? 'in ' + p.name : 'hier') + ':';
     var button = oneTap || !!p.viaSafari;
-    setText($('install-title'), guideKind === 'einladung' ? 'Du bist eingeladen' : guideKind === 'verbunden' ? 'Fast fertig' : 'Stillen auf den ' + place);
-    setText($('install-why'), (guideKind === 'einladung' ? 'Leg dir Stillen auf den ' + place + ', dann kannst du mit eintragen.'
-      : guideKind === 'verbunden' ? 'Du bist als ' + fam.name + ' verbunden. Leg dir Stillen noch auf den ' + place + ', dann ist es mit einem Tipp da.'
+    setText($('install-title'), guideKind === 'einladung' ? 'Du bist eingeladen' : guideKind === 'verbunden' ? 'Fast fertig' : 'Tagebuch auf den ' + place);
+    setText($('install-why'), (guideKind === 'einladung' ? 'Leg dir das Tagebuch auf den ' + place + ', dann kannst du mit eintragen.'
+      : guideKind === 'verbunden' ? 'Du bist als ' + fam.name + ' verbunden. Leg dir das Tagebuch noch auf den ' + place + ', dann ist es mit einem Tipp da.'
       : fam || android ? 'Dann ist die App mit einem Tipp da.'
       : 'So bleiben die Einträge dauerhaft gespeichert, und die App ist mit einem Tipp da.') + how);
-    if (p.viaSafari) setText($('install-why'), 'Auf den Home-Bildschirm kommt Stillen hier nur mit Safari. So geht es dort weiter:');
+    if (p.viaSafari) setText($('install-why'), 'Auf den Home-Bildschirm kommt das Tagebuch hier nur mit Safari. So geht es dort weiter:');
     if (tooOld()) setText($('install-why'), tooOldText());
     var now = $('install-now');
     $('guide').parentNode.insertBefore(now, $('install-code'));   // aus dem alten ersten Schritt herausnehmen
@@ -1862,7 +1564,7 @@
   // Die Fenster der App brauchen einen Browser ab 2022 (iOS 15.4)
   function tooOld() { return typeof window.HTMLDialogElement !== 'function'; }
   function tooOldText() {
-    return isIOS() ? 'Dein iPhone ist dafür noch zu alt eingestellt: Stillen braucht mindestens iOS 15.4. Schau unter Einstellungen → Allgemein → Softwareupdate.'
+    return isIOS() ? 'Dein iPhone ist dafür noch zu alt eingestellt: Das Tagebuch braucht mindestens iOS 15.4. Schau unter Einstellungen → Allgemein → Softwareupdate.'
       : 'Dein Browser ist dafür zu alt. Bitte im Play Store aktualisieren.';
   }
 
@@ -1908,7 +1610,7 @@
     installEvent = null;
     show($('install'), false);
     show($('install-banner'), false);
-    toast('Stillen liegt jetzt auf deinem Startbildschirm');
+    toast('Das Tagebuch liegt jetzt auf deinem Startbildschirm');
   }
 
   function onCopyCode() {
@@ -1926,7 +1628,7 @@
   function setupInstall() {
     var os = A.detect(navigator).os;
     if (!os || isStandalone()) return;
-    setText($('install-banner'), 'Tipp: Stillen als App auf den ' + (os === 'android' ? 'Startbildschirm' : 'Home-Bildschirm') + ' legen');
+    setText($('install-banner'), 'Tipp: Das Tagebuch als App auf den ' + (os === 'android' ? 'Startbildschirm' : 'Home-Bildschirm') + ' legen');
     // Mit Familien-Code liegt alles auf dem Server, da stört die Anleitung bei jedem Öffnen nur
     var quiet = os === 'android' || !!fam, wanted = false;
     try {
@@ -2017,24 +1719,16 @@
     document.addEventListener('input', onUse);
     document.addEventListener('change', onUse);
 
-    $('btn-main').addEventListener('click', onMain);
-    $('btn-diaper').addEventListener('click', function () { openDiaper('new'); });
     $('btn-bottle').addEventListener('click', function () { openBottle('new'); });
+    $('btn-diaper').addEventListener('click', function () { openDiaper('new'); });
     $('btn-settings').addEventListener('click', openSettings);
-    $('btn-add').addEventListener('click', function () { openEdit('new'); });
-    $('btn-adjust').addEventListener('click', function () { openEdit('running'); });
-    $('btn-discard').addEventListener('click', onDiscard);
-    $('side-L').addEventListener('click', function () { onSide('L', this); });
-    $('side-R').addEventListener('click', function () { onSide('R', this); });
     $('list').addEventListener('click', function (ev) {
       var t = ev.target;
       if (!t || !t.closest) return;
       var row = t.closest('.row');
-      if (row) { openEdit('entry', row.getAttribute('data-id')); return; }
+      if (row) { openBottle('entry', row.getAttribute('data-id')); return; }
       var chip = t.closest('.dchip');
-      if (!chip) return;
-      if (chip.hasAttribute('data-bottle')) openBottle('entry', chip.getAttribute('data-bottle'));
-      else openDiaper('entry', chip.getAttribute('data-diaper'));
+      if (chip) openDiaper('entry', chip.getAttribute('data-id'));
     });
     $('btn-more').addEventListener('click', function () {
       if (!fresh(this)) return;
@@ -2045,23 +1739,6 @@
     $('btn-backup-open').addEventListener('click', openSettings);
     $('error-bar').addEventListener('click', clearError);
     $('toast-undo').addEventListener('click', onUndo);
-
-    $('edit-form').addEventListener('submit', onEditSave);
-    $('edit-cancel').addEventListener('click', function () { closeDialog($('dlg-edit')); });
-    $('edit-delete').addEventListener('click', onEditDelete);
-    $('edit-side-L').addEventListener('click', function () { onEditSide('L', this); });
-    $('edit-side-R').addEventListener('click', function () { onEditSide('R', this); });
-    ['edit-date', 'edit-start', 'edit-end'].forEach(function (id) {
-      $(id).addEventListener('input', onEditInput);
-      $(id).addEventListener('change', onEditInput);
-    });
-    $('dlg-edit').addEventListener('click', closeOnBackdrop);
-    $('dlg-edit').addEventListener('close', function () {
-      var unchanged = edit && edit.unchanged;
-      if (!$('dlg-edit').open) edit = null;
-      afterDialogClosed();
-      if (unchanged) unchanged();
-    });
 
     $('diaper-form').addEventListener('submit', onDiaperSubmit);
     $('diaper-cancel').addEventListener('click', function () { closeDialog($('dlg-diaper')); });
@@ -2106,8 +1783,8 @@
       afterDialogClosed();
       refresh();
     });
-    // Gilt der Code nicht mehr, den das Symbol in der Adresse mitbringt, nicht noch einmal denselben vorschlagen
-    $('btn-join').addEventListener('click', function () { closeDialog($('dlg-settings')); openJoin(fam && fam.code === joinCode ? '' : joinCode); });
+    // Gilt der Code nicht mehr, nicht noch einmal denselben vorschlagen – und auch keinen älteren aus der Adresse des Symbols
+    $('btn-join').addEventListener('click', function () { closeDialog($('dlg-settings')); openJoin(fam && (fam.code === joinCode || isStandalone()) ? '' : joinCode); });
     $('btn-who').addEventListener('click', openWho);
     $('who-form').addEventListener('submit', onWhoOther);
     $('who-cancel').addEventListener('click', function () { closeDialog($('dlg-who')); });
@@ -2143,6 +1820,7 @@
 
     $('set-close').addEventListener('click', function () { closeDialog($('dlg-settings')); });
     $('set-target').addEventListener('change', onTargetChange);
+    $('btn-feeds').addEventListener('click', onFeeds);
     $('btn-export').addEventListener('click', onExport);
     $('btn-old').addEventListener('click', onOld);
     $('file-import').addEventListener('change', onImportFile);

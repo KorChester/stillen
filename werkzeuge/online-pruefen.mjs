@@ -81,7 +81,7 @@ async function browser(extra = []) {
 
 // Läuft die App (Programm gestartet, keine Fehlermeldung)?
 const STARTED = `const d = document, g = (i) => d.getElementById(i);
-  const started = d.readyState === 'complete' && !!g('btn-main') && (g('idle-label').textContent !== '' || !g('running').hidden);
+  const started = d.readyState === 'complete' && !!g('btn-bottle') && !!g('last-label') && g('last-label').textContent !== '';
   const note = g('load-note'), bar = g('error-bar');
   return { ok: started, fassung: d.documentElement.getAttribute('data-fassung'),
     hinweis: note ? !note.hidden : null, fehler: bar && !bar.hidden ? bar.textContent : '',

@@ -1,6 +1,8 @@
-# Stillen
+# Baby-Tagebuch (früher „Stillen“)
 
-Einfache iPhone-App zum Notieren: Stillzeiten (Start und Ende, Seite, Abstände), Pre-Milch (Milliliter) und Windeln (nass, Stuhl, beides).
+Einfache iPhone-App zum Notieren: Pre-Milch (Milliliter, Abstände) und Windeln (nass, Stuhl, beides).
+
+Bis 1.3 gab es auch eine Stilluhr. Seit 2.0 ist sie weg, die Einträge von damals bleiben: Sie werden weiter gespeichert, abgeglichen und gesichert (`entries` und `running` in `logic.js`, `S` und `U` beim Abgleich) und stehen in den Einstellungen ganz unten zum Nachlesen. Am Server und am Speicherformat hat sich dabei nichts geändert, Handys mit 1.3 und 2.0 können gemeinsam eintragen.
 
 Adresse: https://korchester.github.io/stillen/
 
@@ -17,13 +19,11 @@ Wichtig: Jede Adresse hat ihren eigenen Speicher. Einträge der einen Adresse si
 
 ## Bedienung
 
-- **Stillen starten / Fertig**: Die Uhr läuft weiter, auch wenn das Handy gesperrt oder die App zu ist. Seite (Links/Rechts) ist freiwillig.
-- **Wickeln**: antippen, dann „Nass“, „Stuhl“ oder „Beides“. Das wird sofort mit der aktuellen Uhrzeit gespeichert. Für eine frühere Windel vorher Datum oder Uhrzeit ändern.
-- **Pre**: Pre-Milch mit Menge eintragen. Die Zahl antippen und eintippen oder mit −10/+10 ändern, dann „Speichern“. Vorgeschlagen wird die Menge vom letzten Mal.
-- **Nachtragen**: vergessene Stillzeit eintragen.
+- **Pre-Milch**: Menge eintragen. Die Zahl antippen und eintippen oder mit −10/+10 ändern, dann „Speichern“. Vorgeschlagen wird die Menge vom letzten Mal.
+- **Wickeln**: antippen, dann „Nass“, „Stuhl“ oder „Beides“. Das wird sofort mit der aktuellen Uhrzeit gespeichert.
+- **Etwas vergessen?** Einfach eintragen und vorher Datum oder Uhrzeit ändern.
 - **Ändern oder löschen**: Eintrag oder Windel antippen. Löschen braucht zwei Tipps. Nach jeder Aktion gibt es kurz „Rückgängig“.
-- **Einstellungen** (oben rechts): „Nächstes Stillen anzeigen“ und die Sicherung.
-
+- **Einstellungen** (oben rechts): „Nächste Pre-Milch anzeigen“, gemeinsames Tagebuch und Sicherung.
 - **Auswertung** (Balken oben rechts): heute, Tag für Tag, Zahlen pro Tag.
 
 ## Gemeinsames Tagebuch
@@ -32,14 +32,14 @@ Mehrere Handys können dasselbe Tagebuch führen. Jedes Handy speichert weiter z
 
 - Einstellungen → „Mit Familien-Code verbinden“: Code eingeben und Namen wählen. Vorhandene Einträge wandern auf Wunsch mit.
 - „Jemanden dazuholen“ zeigt einen QR-Code zum Mitmachen, „Auswertung zeigen“ einen zum reinen Ansehen.
-- Oben neben „Stillen“ steht, wer gerade einträgt. Antippen und einen anderen Namen wählen, auch auf demselben Handy.
+- Oben neben „Tagebuch“ steht, wer gerade einträgt. Antippen und einen anderen Namen wählen, auch auf demselben Handy.
 - Ohne Familien-Code bleibt alles wie bisher nur auf dem Handy.
 - Mit einem anderen Tagebuch verbunden? Der bisherige Stand bleibt als Kopie auf dem Handy, auch was noch nicht abgeglichen war. Wer sich wieder mit dem ersten verbindet, bekommt alles zurück.
 
 Wenn zwei zugleich etwas tun, ohne voneinander zu wissen (zum Beispiel ohne Netz), gilt im Zweifel: lieber ein Eintrag zu viel als einer zu wenig. Die Regeln stehen in `server.mjs` und sind in `test-abgleich.mjs` festgehalten:
 
 - Denselben Eintrag geändert: die spätere Änderung gilt.
-- Beide „Fertig“ getippt: ein Eintrag, das erste „Fertig“ gilt. Hatte den Eintrag vorher schon jemand gelöscht oder die Uhr verworfen, gibt es trotzdem einen.
+- Bei der Stilluhr (nur noch in 1.3) beide „Fertig“ getippt: ein Eintrag, das erste „Fertig“ gilt. Hatte den Eintrag vorher schon jemand gelöscht oder die Uhr verworfen, gibt es trotzdem einen.
 - Gelöscht wird nur, was man gesehen hat: Hat ein anderer den Eintrag inzwischen geändert, bleibt er stehen.
 - Gelöscht und gleich „Rückgängig“ ändert nichts an dem, was ein anderer inzwischen geändert hat.
 
@@ -92,11 +92,11 @@ Regeln für Tests:
 - Jedes Fenster mit Textfeld im iPhone-Simulator auch mit offener Tastatur ansehen, hochkant und quer: Über ihr liegt eine Leiste, und was darunter liegt, reagiert nicht. Bis 1.3.6 traf das „Verbinden“ nach dem Eintippen des Familien-Codes, bis 1.3.7 quer das „Speichern“ bei Pre-Milch.
 - Die installierte App im iPhone-Simulator auch drehen: quer und zurück, einmal hochkant und einmal schon quer gestartet. iOS verschiebt die Seite dabei um die Höhe der Statusleiste (`keepTop` in `docs/abgleich.js` rückt sie zurück). In Safari und in Chrome passiert das nicht.
 - Große Schrift: Chrome auf Android vergrößert damit die ganze Seite (aus 360 px Breite werden 277 bei 130 % und 240 bei 150 %), „Seitenzoom“ am iPhone genauso. Diese Größen stehen als `GROSS` in `test-e2e.mjs`.
-- `test-e2e.mjs "Namensteil"` spielt einzelne Tests, `--teil=3/16` einen von 16 Teilen (`aktualisieren.sh` startet alle 16 zugleich, rund anderthalb Minuten).
+- `test-e2e.mjs "Namensteil"` spielt einzelne Tests, `--teil=3/20` einen von 20 Teilen (`aktualisieren.sh` startet alle 20 zugleich, gut eine Minute).
 
 Eine neue Fassung lädt das iPhone im Hintergrund, prüft sie vollständig und zeigt sie beim nächsten Öffnen. Die Einträge bleiben dabei erhalten.
 
-Die Adresse der App und der Speichername (`stillen.daten.v1`) dürfen sich nie ändern, sonst wäre der Speicher leer. Deshalb bleiben beide Adressen bestehen, vor allem die bei Vercel.
+Die Adresse der App und der Speichername (`stillen.daten.v1`) dürfen sich nie ändern, sonst wäre der Speicher leer. Deshalb heißen beide Adressen weiter „stillen“ und bleiben bestehen, vor allem die bei Vercel. Der Name unter einem schon vorhandenen Symbol bleibt ebenfalls „Stillen“: iOS merkt ihn sich beim Hinzufügen, und das Symbol neu anzulegen würde die Einträge löschen.
 
 ## Selbst testen
 

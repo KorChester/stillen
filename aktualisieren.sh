@@ -1,5 +1,5 @@
 #!/bin/bash
-# Stillen: prüfen, Fassung stempeln, hochladen, warten bis online, Lieferung nachprüfen.
+# Baby-Tagebuch: prüfen, Fassung stempeln, hochladen, warten bis online, Lieferung nachprüfen.
 # Aufruf: ./aktualisieren.sh "Was geändert wurde"
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -7,16 +7,20 @@ cd "$(dirname "$0")"
 # Hochgeladen wird nur zu GitHub; Vercel holt sich jede neue Fassung von dort selbst.
 URLS=("https://korchester.github.io/stillen" "https://stillen-mu.vercel.app")
 
-echo "1/5 Rechen-Tests und Offline-Helfer"
-TZ=Europe/Berlin node werkzeuge/test-logik.mjs
-node werkzeuge/test-sw.mjs
-TZ=Europe/Berlin node werkzeuge/test-abgleich.mjs
+echo "1/5 Rechen-Tests, Offline-Helfer und Abgleich (alle drei gleichzeitig)"
+PIDS=()
+TZ=Europe/Berlin node werkzeuge/test-logik.mjs & PIDS+=($!)
+node werkzeuge/test-sw.mjs & PIDS+=($!)
+TZ=Europe/Berlin node werkzeuge/test-abgleich.mjs & PIDS+=($!)
+SCHLECHT=0
+for PID in "${PIDS[@]}"; do wait "$PID" || SCHLECHT=1; done
+if [ "$SCHLECHT" != 0 ]; then echo "Tests fehlgeschlagen, nichts hochgeladen." >&2; exit 1; fi
 echo "2/5 Fassung stempeln"
 node werkzeuge/version.mjs docs
 VERSION=$(sed -n "s/^var VERSION = '\(.*\)';/\1/p" docs/sw.js)
-echo "3/5 Browser-Tests (sechzehn Teile gleichzeitig, dauert gut eine Minute)"
+echo "3/5 Browser-Tests (zwanzig Teile gleichzeitig, dauert etwa eine Minute)"
 PIDS=()
-for TEIL in $(seq 1 16); do node werkzeuge/test-e2e.mjs "--teil=$TEIL/16" & PIDS+=($!); done
+for TEIL in $(seq 1 20); do node werkzeuge/test-e2e.mjs "--teil=$TEIL/20" & PIDS+=($!); done
 SCHLECHT=0
 for PID in "${PIDS[@]}"; do wait "$PID" || SCHLECHT=1; done
 if [ "$SCHLECHT" != 0 ]; then echo "Browser-Tests fehlgeschlagen, nichts hochgeladen." >&2; exit 1; fi
@@ -33,7 +37,7 @@ git add -A
 if git diff --cached --quiet; then
   echo "Nichts Neues zum Hochladen."
 else
-  git commit -q -m "${1:-Stillen $VERSION}"
+  git commit -q -m "${1:-Baby-Tagebuch $VERSION}"
 fi
 echo "4/5 Hochladen"
 git push -q origin main
